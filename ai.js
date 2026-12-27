@@ -92,6 +92,35 @@ async function openai(prompt) {
   return text.trim();
 }
 
+async function streamChat(message, ads=[], onDelta=()=>{}) {
+  if (!OPENAI_API_KEY) { onDelta(localChat(message, ads)); return; }
+  const catalog = ads.slice(0,30).map(a => ({ name:a.name, price:a.price, category:a.category, desc:a.desc, featured:!!a.featured }));
+  const prompt = [
+    'You are SokoAds AI, a fast multilingual marketplace assistant for customers worldwide.',
+    'Reply in the language used by the customer. Help users discover listings and use SokoAds.',
+    'Never invent products, prices, sellers, contact details, payment status, or availability. Recommend only supplied catalog items.',
+    'Keep answers concise and practical. Answer simple questions directly.',
+    'Current SokoAds catalog JSON:', JSON.stringify(catalog), 'User message:', clean(message)
+  ].join('\n\n');
+  const response = await fetch('https://api.openai.com/v1/responses', {
+    method:'POST', headers:{'Authorization':'Bearer '+OPENAI_API_KEY,'Content-Type':'application/json'},
+    body:JSON.stringify({model:OPENAI_MODEL,input:prompt,stream:true,max_output_tokens:450,store:false})
+  });
+  if (!response.ok) { const data=await response.json().catch(()=>({})); throw new Error(data.error?.message || 'AI request failed.'); }
+  if (!response.body) throw new Error('AI streaming is unavailable.');
+  const reader=response.body.getReader(), decoder=new TextDecoder(); let buffer='';
+  while(true) {
+    const part=await reader.read(); if(part.done)break;
+    buffer+=decoder.decode(part.value,{stream:true});
+    const lines=buffer.split(/\r?\n/); buffer=lines.pop() || '';
+    for(const line of lines) {
+      if(!line.startsWith('data:'))continue; const raw=line.slice(5).trim(); if(!raw || raw==='[DONE]')continue;
+      try { const event=JSON.parse(raw); if(event.type==='response.output_text.delta' && typeof event.delta==='string')onDelta(event.delta);
+        if(event.type==='response.failed' || event.type==='error')throw new Error(event.error?.message || 'AI stream failed.');
+      } catch(error) { if(error instanceof SyntaxError)continue; throw error; }
+    }
+  }
+}
 async function chat(message, ads=[]) {
   const catalog = ads.slice(0,40).map(a => ({
     name:a.name, price:a.price, category:a.category, desc:a.desc, featured:!!a.featured
@@ -142,4 +171,4 @@ async function writeAd(body) {
   }
 }
 
-module.exports = { chat, writeAd };
+module.exports = { chat, streamChat, writeAd };
