@@ -45,7 +45,20 @@ function writeAds(ads) {
   fs.renameSync(temp, ADS_FILE);
 }
 
-function safeVideoUrl(value) {\n  const raw = text(value);\n  if (!raw) return '';\n  try {\n    const url = new URL(raw);\n    if (url.protocol !== 'https:') return '';\n    const host = url.hostname.toLowerCase();\n    const trusted = host === 'youtu.be' || host === 'youtube.com' || host.endsWith('.youtube.com') || host === 'vimeo.com' || host.endsWith('.vimeo.com');\n    const directVideo = /\\.(mp4|webm)$/i.test(url.pathname);\n    return trusted || directVideo ? url.toString() : '';\n  } catch (_) { return ''; }\n}\n\nfunction text(value, fallback = '') {
+function safeVideoUrl(value) {
+  const raw = text(value);
+  if (!raw) return '';
+  try {
+    const url = new URL(raw);
+    if (url.protocol !== 'https:') return '';
+    const host = url.hostname.toLowerCase();
+    const trusted = host === 'youtu.be' || host === 'youtube.com' || host.endsWith('.youtube.com') || host === 'vimeo.com' || host.endsWith('.vimeo.com');
+    const directVideo = /\.(mp4|webm)$/i.test(url.pathname);
+    return trusted || directVideo ? url.toString() : '';
+  } catch (_) { return ''; }
+}
+
+function text(value, fallback = '') {
   return typeof value === 'string' && value.trim() ? value.trim() : fallback;
 }
 
@@ -215,6 +228,7 @@ app.post('/api/ads', (req, res) => {
     price: Number(body.price),
     category: text(body.category, 'General'),
     phone: text(body.phone),
+    email: text(body.email).toLowerCase(),
     desc: text(body.desc, ''),
     image: text(body.image, ''),
     videoUrl: safeVideoUrl(body.videoUrl),
@@ -225,6 +239,7 @@ app.post('/api/ads', (req, res) => {
   if (!ad.name || !ad.phone || !Number.isFinite(ad.price) || ad.price <= 0) {
     return res.status(400).json({ error: 'Name, phone, and a positive price are required.' });
   }
+  if (ad.email && !/^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$/.test(ad.email)) return res.status(400).json({ error: 'Enter a valid seller email address.' });
   const ads = readAds();
   ads.unshift(ad);
   writeAds(ads);
