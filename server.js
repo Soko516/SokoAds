@@ -5,6 +5,7 @@ const dotenv = require('dotenv');
 dotenv.config();
 const ai = require('./ai');
 const havana = require('./havana-ai');
+const flutterwave = require('./flutterwave');
 
 const app = express();
 const PORT = Number(process.env.PORT) || 3000;
@@ -12,6 +13,8 @@ const DATA_DIR = path.join(__dirname, 'data');
 const ADS_FILE = path.join(DATA_DIR, 'ads.json');
 const ADMIN_PASSWORD = String(process.env.ADMIN_PASSWORD || '');
 const PESAPAL_ENV = String(process.env.PESAPAL_ENV || 'SANDBOX').toUpperCase();
+const FLW_SECRET_KEY = String(process.env.FLW_SECRET_KEY || '');
+const FLW_WEBHOOK_SECRET_HASH = String(process.env.FLW_WEBHOOK_SECRET_HASH || '');
 const PUBLIC_BASE_URL = String(process.env.PUBLIC_BASE_URL || `http://localhost:${PORT}`).replace(/\/$/, '');
 
 if (!['SANDBOX', 'LIVE'].includes(PESAPAL_ENV)) throw new Error('PESAPAL_ENV must be SANDBOX or LIVE.');
@@ -139,9 +142,26 @@ app.get('/health', (req, res) => res.json({
   status: 'healthy',
   env: PESAPAL_ENV,
   paymentConfigured: Boolean(process.env.PESAPAL_CONSUMER_KEY && process.env.PESAPAL_CONSUMER_SECRET),
+  flutterwaveConfigured: Boolean(FLW_SECRET_KEY),
+  internationalCardPayments: Boolean(FLW_SECRET_KEY),
   ipnConfigured: Boolean(process.env.PESAPAL_IPN_ID)
 }));
 
+app.post('/api/ai/chat/stream', async (req, res) => {
+  const message = text(req.body?.message);
+  if (!message) return res.status(400).json({ error: 'Message is required.' });
+  res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
+  res.setHeader('Cache-Control', 'no-cache, no-transform');
+  res.setHeader('Connection', 'keep-alive');
+  res.flushHeaders?.();
+  try {
+    await ai.streamChat(message, readAds(), delta => { if (!res.writableEnded) res.write('data: ' + JSON.stringify({ delta }) + '\n\n'); });
+    if (!res.writableEnded) res.end('data: [DONE]\n\n');
+  } catch (error) {
+    console.error('SokoAds streaming AI failed:', error.message);
+    if (!res.writableEnded) { res.write('data: ' + JSON.stringify({ error: 'AI is temporarily unavailable. Please try again.' }) + '\n\n'); res.end(); }
+  }
+});
 app.post('/api/ai/chat', async (req, res) => {
   try {
     const message = text(req.body?.message);
@@ -246,6 +266,8 @@ app.get('/api/admin/stats', adminOnly, (req, res) => {
       status: ad.status,
       orderReference: ad.orderReference || '',
       orderTrackingId: ad.orderTrackingId || '',
+      provider: ad.paymentProvider || 'Pesapal',
+      transactionId: ad.paymentTransactionId || ad.orderTrackingId || '',
       createdAt: ad.createdAt || ''
     }))
   });
@@ -314,6 +336,50 @@ app.get('/api/pesapal/status', async (req, res) => {
   }
 });
 
+async function confirmFlutterwavePayment(transactionId, reference) {
+  const ads = readAds();
+  const ad = ads.find(item => item.flutterwaveTxRef === reference);
+  if (!ad) throw new Error('Payment order was not found.');
+  const data = await flutterwave.verifyTransaction({ secret:FLW_SECRET_KEY, transactionId });
+  if (!flutterwave.matchesExpectedPayment(data, { txRef:reference, amount:ad.packageAmount, currency:ad.paymentCurrency || 'TZS' })) {
+    throw new Error('Payment verification did not match the expected order, amount, or currency.');
+  }
+  const updated = readAds().map(item => item.flutterwaveTxRef === reference ? { ...item, status:'Paid', paymentProvider:'Flutterwave', paymentTransactionId:String(transactionId), orderTrackingId:String(transactionId), paymentReference:reference, paymentStatus:data, paidAt:new Date().toISOString() } : item);
+  writeAds(updated);
+  return { status:'Paid', provider:'Flutterwave', reference };
+}
+
+app.post('/api/flutterwave/pay', async (req, res) => {
+  if (!FLW_SECRET_KEY) return res.status(503).json({ error:'Flutterwave is not configured yet. Add FLW_SECRET_KEY on Render.' });
+  const body=req.body || {};
+  const ad=readAds().find(item => item.id === text(body.adId));
+  if (!ad) return res.status(404).json({ error:'Advertisement not found.' });
+  const email=text(body.email), firstName=text(body.firstName), phone=text(body.phone, ad.phone);
+  if (!email || !email.includes('@') || !firstName || !phone) return res.status(400).json({ error:'A valid email, first name, and phone number are required.' });
+  try {
+    const packageType=text(body.packageType,'Basic').toLowerCase()==='featured' ? 'Featured' : 'Basic';
+    const amount=packageType==='Featured' ? 5000 : 2000;
+    const reference='SOKO-FLW-'+Date.now()+'-'+ad.id.slice(-8);
+    const link=await flutterwave.createCheckout({ secret:FLW_SECRET_KEY, txRef:reference, amount, currency:'TZS', redirectUrl:PUBLIC_BASE_URL+'/api/flutterwave/callback', customer:{ email, name:firstName+' '+text(body.lastName), phonenumber:phone }, meta:{ ad_id:ad.id, package_type:packageType } });
+    writeAds(readAds().map(item => item.id===ad.id ? { ...item, status:'Awaiting payment', packageType, packageAmount:amount, flutterwaveTxRef:reference, paymentProvider:'Flutterwave', paymentCurrency:'TZS' } : item));
+    return res.json({ ok:true, tx_ref:reference, redirect_url:link, amount, currency:'TZS' });
+  } catch(error) { console.error('Flutterwave checkout failed:',error.message); return res.status(502).json({ ok:false, error:error.message || 'Flutterwave checkout failed.' }); }
+});
+
+app.get('/api/flutterwave/callback', async (req, res) => {
+  const reference=text(req.query.tx_ref), transactionId=text(req.query.transaction_id);
+  if (!reference || !transactionId) return res.redirect('/payment-success.html?provider=flutterwave&status=unverified');
+  try { await confirmFlutterwavePayment(transactionId, reference); return res.redirect('/payment-success.html?provider=flutterwave&status=success'); }
+  catch(error) { console.error('Flutterwave callback verification failed:',error.message); return res.redirect('/payment-success.html?provider=flutterwave&status=failed'); }
+});
+
+app.post('/api/flutterwave/webhook', async (req, res) => {
+  if (!flutterwave.validWebhookSignature(req.get('verif-hash'), FLW_WEBHOOK_SECRET_HASH)) return res.status(401).send('Invalid webhook signature.');
+  const transactionId=text(req.body?.data?.id), reference=text(req.body?.data?.tx_ref);
+  if (!transactionId || !reference) return res.status(400).send('Missing transaction details.');
+  try { await confirmFlutterwavePayment(transactionId, reference); return res.status(200).send('Webhook processed.'); }
+  catch(error) { console.error('Flutterwave webhook verification failed:',error.message); return res.status(502).send('Verification failed.'); }
+});
 function paymentData(req) {
   return { ...(req.query || {}), ...(req.body || {}) };
 }
