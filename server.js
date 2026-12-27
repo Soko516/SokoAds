@@ -217,6 +217,7 @@ app.post('/api/ads', (req, res) => {
     phone: text(body.phone),
     desc: text(body.desc, ''),
     image: text(body.image, ''),
+    videoUrl: safeVideoUrl(body.videoUrl),
     featured: Boolean(body.featured),
     status: 'Pending',
     createdAt: new Date().toISOString()
