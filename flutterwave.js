@@ -14,7 +14,7 @@ async function createCheckout({ secret, txRef, amount, currency='TZS', redirectU
   return result.data.link;
 }
 async function verifyTransaction({ secret, transactionId }) {
-  if (!/^\\d+$/.test(String(transactionId))) throw new Error('Invalid Flutterwave transaction ID.');
+  if (!/^\d+$/.test(String(transactionId))) throw new Error('Invalid Flutterwave transaction ID.');
   const result = await request(secret, '/transactions/' + encodeURIComponent(transactionId) + '/verify');
   return result.data || {};
 }
