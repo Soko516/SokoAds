@@ -45,7 +45,7 @@ function writeAds(ads) {
   fs.renameSync(temp, ADS_FILE);
 }
 
-function text(value, fallback = '') {
+function safeVideoUrl(value) {\n  const raw = text(value);\n  if (!raw) return '';\n  try {\n    const url = new URL(raw);\n    if (url.protocol !== 'https:') return '';\n    const host = url.hostname.toLowerCase();\n    const trusted = host === 'youtu.be' || host === 'youtube.com' || host.endsWith('.youtube.com') || host === 'vimeo.com' || host.endsWith('.vimeo.com');\n    const directVideo = /\\.(mp4|webm)$/i.test(url.pathname);\n    return trusted || directVideo ? url.toString() : '';\n  } catch (_) { return ''; }\n}\n\nfunction text(value, fallback = '') {
   return typeof value === 'string' && value.trim() ? value.trim() : fallback;
 }
 
