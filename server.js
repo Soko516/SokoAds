@@ -239,7 +239,7 @@ app.post('/api/ads', (req, res) => {
   if (!ad.name || !ad.phone || !Number.isFinite(ad.price) || ad.price <= 0) {
     return res.status(400).json({ error: 'Name, phone, and a positive price are required.' });
   }
-  if (ad.email && !/^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$/.test(ad.email)) return res.status(400).json({ error: 'Enter a valid seller email address.' });
+  if (ad.email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(ad.email)) return res.status(400).json({ error: 'Enter a valid seller email address.' });
   const ads = readAds();
   ads.unshift(ad);
   writeAds(ads);
