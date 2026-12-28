@@ -9,7 +9,18 @@
 <section id="dashboard" class="hidden">
 <div class="panel"><div class="row" style="justify-content:space-between"><h2>Dashboard</h2><div class="row"><button class="alt" id="refresh">Refresh</button><button class="alt" id="logout">Log out</button></div></div><div class="stats" id="stats"></div></div>
 <div class="panel"><h2>System readiness</h2><div id="systemStatus" class="muted">Checking...</div></div><div class="panel"><h2>Payment transactions</h2><div class="tablewrap" id="transactions"></div></div>
-<div class="panel"><h2>AI moderation review queue</h2><p class="muted">Matangazo yanayotiliwa shaka hayataonekana hadharani mpaka uyapitie. Matangazo salama yanaruhusiwa moja kwa moja baada ya malipo kuthibitishwa.</p><div class="tablewrap" id="reviewQueue"></div></div><div class="panel"><h2>All listings</h2><div class="tablewrap" id="listings"></div></div>
+<div class="panel"><h2>AI moderation review queue</h2><p class="muted">Matangazo yanayotiliwa shaka hayataonekana hadharani mpaka uyapitie. Matangazo salama yanaruhusiwa moja kwa moja baada ya malipo kuthibitishwa.</p><div class="tablewrap" id="reviewQueue"></div></div>
+<div class="panel"><h2>Create owner advertisement — FREE</h2><p class="muted">Matangazo utakayoweka hapa yatachapishwa bila malipo na yatakaa siku 30. Matangazo yanayohitaji ukaguzi yatawekwa kwenye review queue.</p>
+<form id="ownerAdForm" class="row">
+<input name="name" placeholder="Product / service name" maxlength="120" required>
+<input name="price" type="number" min="1" placeholder="Price (TZS)" required>
+<input name="category" placeholder="Category" maxlength="60" required>
+<input name="phone" placeholder="Contact phone" required>
+<input name="image" placeholder="Image URL (optional)">
+<input name="video" placeholder="Video URL (optional)">
+<input name="desc" placeholder="Description (optional)" maxlength="2000">
+<button type="submit">Publish free advertisement</button>
+</form><p id="ownerAdMessage" class="muted"></p></div><div class="panel"><h2>All listings</h2><div class="tablewrap" id="listings"></div></div>
 <div class="panel"><h2>PesaPal IPN setup</h2><p class="muted">Register IPN baada ya kuweka public HTTPS domain na PesaPal credentials. Hifadhi ID kama PESAPAL_IPN_ID kwenye Render, kisha restart service.</p><button id="register">Register IPN</button><p id="ipnMessage"></p><hr><p class="muted">Withdrawals na bank settlement hufanyika kwenye PesaPal merchant account. SokoAds haihifadhi card au bank credentials zako.</p><a href="https://dukamanager.pesapal.com/Account/Login" target="_blank" rel="noopener">Open PesaPal merchant dashboard ↗</a></div>
 </section></main>
 <script>
@@ -26,6 +37,14 @@ const flagged=a.filter(v=>v.moderationStatus==='review');document.getElementById
 }catch(e){document.getElementById('loginMessage').textContent=e.message;logout()}}
 document.getElementById('loginForm').addEventListener('submit',async e=>{e.preventDefault();adminPassword=document.getElementById('password').value;try{await api('/api/admin/ads');document.getElementById('login').classList.add('hidden');document.getElementById('dashboard').classList.remove('hidden');document.getElementById('loginMessage').textContent='';await load()}catch(err){document.getElementById('loginMessage').textContent='Invalid password or server error.';adminPassword=''}});
 async function moderate(id,decision){if(decision==='reject'&&!confirm('Reject this listing?'))return;try{await api('/api/admin/ads/'+encodeURIComponent(id)+'/moderation',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({decision})});await load()}catch(e){alert(e.message)}}
+
+document.getElementById('ownerAdForm').addEventListener('submit',async e=>{
+ e.preventDefault(); const form=e.currentTarget, data=Object.fromEntries(new FormData(form).entries());
+ const msg=document.getElementById('ownerAdMessage'); msg.textContent='Publishing...';
+ try{const result=await api('/api/admin/ads',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(data)});
+ msg.textContent=result.message||'Advertisement published.'; form.reset(); await load();
+ }catch(err){msg.textContent=err.message}
+});
 document.getElementById('refresh').onclick=load;document.getElementById('logout').onclick=logout;
 document.getElementById('register').onclick=async()=>{const el=document.getElementById('ipnMessage');el.textContent='Registering...';try{const d=await api('/api/pesapal/register-ipn',{method:'POST'});el.textContent='IPN ID: '+d.ipn_id+' — save in Render as PESAPAL_IPN_ID, then restart.'}catch(e){el.textContent=e.message}};
 </script></body></html>
