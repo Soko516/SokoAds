@@ -375,7 +375,8 @@ app.post('/api/ads', rateLimit({ windowMs: 600000, max: 10 }), asyncRoute(async 
   const ads = await readAds();
   ads.unshift(ad);
   await writeAds(ads);
-  return res.status(201).json({ ...ad, sellerToken });
+  const { sellerTokenHash: _sellerTokenHash, ...sellerVisibleAd } = ad;
+  return res.status(201).json({ ...sellerVisibleAd, sellerToken });
 }));
 
 app.get('/api/seller/ads', rateLimit({ windowMs: 60000, max: 20 }), asyncRoute(async (req, res) => {
@@ -383,7 +384,7 @@ app.get('/api/seller/ads', rateLimit({ windowMs: 60000, max: 20 }), asyncRoute(a
   if (!/^[a-f0-9]{64}$/i.test(supplied)) return res.status(401).json({ error: 'Seller access token is missing or invalid.' });
   const tokenHash = crypto.createHash('sha256').update(supplied).digest('hex');
   const ads = await readAds();
-  const owned = ads.filter(ad => ad.sellerTokenHash && crypto.timingSafeEqual(Buffer.from(ad.sellerTokenHash, 'hex'), Buffer.from(tokenHash, 'hex')));
+  const owned = ads.filter(ad => typeof ad.sellerTokenHash === 'string' && /^[a-f0-9]{64}$/i.test(ad.sellerTokenHash) && crypto.timingSafeEqual(Buffer.from(ad.sellerTokenHash, 'hex'), Buffer.from(tokenHash, 'hex')));
   res.set('Cache-Control', 'no-store');
   res.json({ ok: true, ads: owned.map(({ paymentStatus, sellerTokenHash, ...ad }) => ad), totals: { listings: owned.length, views: owned.reduce((sum, ad) => sum + Number(ad.views || 0), 0), clicks: owned.reduce((sum, ad) => sum + Number(ad.clicks || 0), 0), paid: owned.filter(ad => ad.status === 'Paid').length, pending: owned.filter(ad => ad.status === 'Pending').length }});
 }));
