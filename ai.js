@@ -1,5 +1,5 @@
 const OPENAI_API_KEY = process.env.OPENAI_API_KEY || '';
-const OPENAI_MODEL = process.env.OPENAI_MODEL || 'gpt-5.6-luna';
+const OPENAI_MODEL = process.env.OPENAI_MODEL || 'gpt-6-luna';
 
 function clean(value, fallback='') {
   return typeof value === 'string' && value.trim() ? value.trim() : fallback;
@@ -47,6 +47,14 @@ function localChat(message, ads=[]) {
     return 'Habari! 👋 Mimi ni SokoAds AI. Naweza kukusaidia kutafuta bidhaa kwenye catalog au kuboresha tangazo lako.';
   }
 
+  if (/\b(password|nenosiri|login|ingia|kuingia|akaunti|account|register|signup|sajili)\b/i.test(q)) {
+    return 'Naweza kukuelekeza. SokoAds kwa sasa ina ukurasa wa Owner/Admin unaolindwa na ADMIN_PASSWORD ya Render; si akaunti ya kawaida ya mnunuzi. Kama unajaribu kuingia Admin, tumia password uliyoweka kwenye Render Environment Variables. Ikiwa imekataa, mmiliki anahitaji kuhakiki ADMIN_PASSWORD kwenye Render na ku-restart service. Usitume password yako hapa.';
+  }
+
+  if (/\b(bei|malipo|kulipa|pesapal|bidhaa|seller|muuzaji|mnunuzi|mteja|cross.?sell|upsell|downsell)\b/i.test(q)) {
+    return 'Nipo hapa kukusaidia kwenye SokoAds. Naweza kusaidia kutafuta bidhaa zilizowekwa, kueleza namna ya kutangaza, kuboresha maelezo ya bidhaa, na kutoa ushauri wa mauzo. Niambie bidhaa au tatizo unalotaka kutatua.';
+  }
+
   if (/\b(tangazo|advert|maelezo|description|andika)\b/i.test(q)) {
     return 'Ninaweza kukusaidia kuboresha tangazo. Andika jina la bidhaa, bei na maelezo yake kwenye sehemu ya “Weka Tangazo”, kisha bonyeza “AI Andika Maelezo”.';
   }
@@ -75,7 +83,8 @@ async function openai(prompt) {
       model: OPENAI_MODEL,
       input: prompt,
       max_output_tokens: 700
-    })
+    }),
+    signal: AbortSignal.timeout(12000)
   });
 
   const data = await response.json().catch(() => ({}));
