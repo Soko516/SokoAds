@@ -122,6 +122,9 @@ app.use('/uploads', express.static(path.join(__dirname, 'uploads')));
 
 app.get('/havana', (req, res) => res.sendFile(path.join(__dirname, 'havana-ai.html')));
 
+// Private admin entry point; admin data APIs remain protected by adminOnly.
+app.get('/owner', (req, res) => res.sendFile(path.join(__dirname, 'index.html')));
+
 app.post('/api/havana/search', async (req, res) => {
   try {
     if (req.body?.adultConfirmed !== true) return res.status(403).json({ error: '18+ confirmation is required.' });
