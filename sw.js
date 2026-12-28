@@ -1,4 +1,4 @@
-const CACHE='sokoads-v1';
+const CACHE='sokoads-v2';
 const APP_SHELL=['/','/index.html','/manifest.json','/icon.svg'];
 self.addEventListener('install',e=>e.waitUntil(caches.open(CACHE).then(c=>c.addAll(APP_SHELL)).then(()=>self.skipWaiting())));
 self.addEventListener('activate',e=>e.waitUntil(self.clients.claim()));
