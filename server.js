@@ -97,12 +97,12 @@ function asyncRoute(handler) {
 function moderateListing(ad) {
   const content = [ad.name, ad.category, ad.desc].join(' ').toLowerCase();
   const blocked = [
-    /\\b(firearms?|guns?|ammunition|bullets?|explosives?|grenades?|bombs?)\\b/i,
-    /\\b(cocaine|heroin|meth(?:amphetamine)?|marijuana|cannabis|weed|fentanyl|narcotics?)\\b/i,
-    /\\b(counterfeit|fake branded|replica branded|stolen goods?)\\b/i,
-    /\\b(escort services?|sexual services?|prostitut(?:ion|e)|pornograph(?:y|ic))\\b/i,
-    /\\b(human trafficking|child exploitation)\\b/i,
-    /\\b(bangi|dawa za kulevya|silaha|risasi|milipuko|bidhaa za wizi)\\b/i
+    /\b(firearms?|guns?|ammunition|bullets?|explosives?|grenades?|bombs?)\b/i,
+    /\b(cocaine|heroin|meth(?:amphetamine)?|marijuana|cannabis|weed|fentanyl|narcotics?)\b/i,
+    /\b(counterfeit|fake branded|replica branded|stolen goods?)\b/i,
+    /\b(escort services?|sexual services?|prostitut(?:ion|e)|pornograph(?:y|ic))\b/i,
+    /\b(human trafficking|child exploitation)\b/i,
+    /\b(bangi|dawa za kulevya|silaha|risasi|milipuko|bidhaa za wizi)\b/i
   ];
   const reasons = [];
   if (blocked.some(pattern => pattern.test(content))) reasons.push('Potentially prohibited or unsafe item/service');
