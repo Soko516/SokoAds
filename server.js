@@ -2,6 +2,7 @@ const express = require('express');
 const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
+const { Pool } = require('pg');
 const dotenv = require('dotenv');
 dotenv.config();
 const ai = require('./ai');
@@ -12,6 +13,10 @@ const PORT = Number(process.env.PORT) || 3000;
 const DATA_DIR = process.env.DATA_DIR || path.join(__dirname, 'data');
 const UPLOAD_DIR = process.env.UPLOAD_DIR || path.join(__dirname, 'uploads');
 const ADS_FILE = path.join(DATA_DIR, 'ads.json');
+const DATABASE_URL = String(process.env.DATABASE_URL || '');
+const pool = DATABASE_URL ? new Pool({ connectionString: DATABASE_URL, ssl: process.env.PGSSL === 'true' || /neon\\.tech|supabase\\.co/i.test(DATABASE_URL) ? { rejectUnauthorized: false } : undefined, max: 5, idleTimeoutMillis: 30000, connectionTimeoutMillis: 10000 }) : null;
+let databaseReady = false;
+let databaseInit = null;
 const ADMIN_PASSWORD = String(process.env.ADMIN_PASSWORD || '');
 const PESAPAL_ENV = String(process.env.PESAPAL_ENV || 'SANDBOX').toUpperCase();
 const PUBLIC_BASE_URL = String(process.env.PUBLIC_BASE_URL || `http://localhost:${PORT}`).replace(/\/$/, '');
@@ -31,7 +36,7 @@ function ensureDataFile() {
   if (!fs.existsSync(ADS_FILE)) fs.writeFileSync(ADS_FILE, '[]\n', 'utf8');
 }
 
-function readAds() {
+function readAdsFromFile() {
   ensureDataFile();
   try {
     const value = JSON.parse(fs.readFileSync(ADS_FILE, 'utf8') || '[]');
@@ -42,11 +47,45 @@ function readAds() {
   }
 }
 
-function writeAds(ads) {
+function writeAdsToFile(ads) {
   ensureDataFile();
   const temp = `${ADS_FILE}.tmp`;
   fs.writeFileSync(temp, JSON.stringify(ads, null, 2) + '\n', 'utf8');
   fs.renameSync(temp, ADS_FILE);
+}
+
+async function ensureDatabase() {
+  if (!pool || databaseReady) return;
+  if (databaseInit) return databaseInit;
+  databaseInit = (async () => {
+    await pool.query('CREATE TABLE IF NOT EXISTS sokoads_ads (id TEXT PRIMARY KEY, payload JSONB NOT NULL, created_at TIMESTAMPTZ NOT NULL DEFAULT NOW())');
+    const count = await pool.query('SELECT COUNT(*)::int AS count FROM sokoads_ads');
+    if (count.rows[0].count === 0 && fs.existsSync(ADS_FILE)) {
+      const legacy = readAdsFromFile();
+      if (legacy.length) await writeAdsToDatabase(legacy);
+    }
+    databaseReady = true;
+  })();
+  try { await databaseInit; } catch (error) { databaseInit = null; throw error; }
+}
+
+async function readAds() {
+  if (!pool) return readAdsFromFile();
+  await ensureDatabase();
+  const result = await pool.query('SELECT payload FROM sokoads_ads ORDER BY created_at DESC');
+  return result.rows.map(row => row.payload);
+}
+
+async function writeAdsToDatabase(ads) {
+  if (!ads.length) return;
+  const sql = "INSERT INTO sokoads_ads (id, payload, created_at) SELECT item->>'id', item, COALESCE(NULLIF(item->>'createdAt','')::timestamptz, NOW()) FROM jsonb_array_elements($1::jsonb) AS item ON CONFLICT (id) DO UPDATE SET payload = EXCLUDED.payload, created_at = EXCLUDED.created_at";
+  await pool.query(sql, [JSON.stringify(ads)]);
+}
+
+async function writeAds(ads) {
+  if (!pool) return writeAdsToFile(ads);
+  await ensureDatabase();
+  await writeAdsToDatabase(ads);
 }
 
 function text(value, fallback = '') {
@@ -178,7 +217,7 @@ function paymentStatus(data) {
 async function verifyAndSave(trackingId, reference) {
   const result = await transactionStatus(trackingId);
   const status = paymentStatus(result);
-  const ads = readAds();
+  const ads = await readAds();
   const index = ads.findIndex((ad) => ad.orderReference === reference);
   if (index < 0) throw new Error('Payment reference was not found.');
   const previous = ads[index];
@@ -186,7 +225,7 @@ async function verifyAndSave(trackingId, reference) {
   const paidAt = effectiveStatus === 'Paid' ? (previous.paidAt || new Date().toISOString()) : previous.paidAt;
   const paidUntil = effectiveStatus === 'Paid' ? (previous.paidUntil || new Date(new Date(paidAt).getTime() + Math.max(1, Number(previous.packageDurationDays || 1)) * 86400000).toISOString()) : previous.paidUntil;
   ads[index] = { ...previous, status: effectiveStatus, orderTrackingId: trackingId, paymentStatus: result, paidAt, paidUntil, featured: effectiveStatus === 'Paid' && ['Featured', 'Business', 'Video Boost'].includes(previous.packageType) };
-  writeAds(ads);
+  await writeAds(ads);
   return { status, ...result };
 }
 
@@ -228,7 +267,9 @@ app.get('/health', (req, res) => res.json({
   aiConfigured: Boolean(process.env.OPENAI_API_KEY),
   adminPasswordConfigured: ADMIN_PASSWORD.length >= 12,
   mediaStorage: cloudinaryConfigured ? 'cloudinary' : cloudinaryAnyConfigured ? 'cloudinary-misconfigured' : 'local-ephemeral',
-  durableMediaStorage: cloudinaryConfigured
+  durableMediaStorage: cloudinaryConfigured,
+  databaseStorage: pool ? 'postgres' : 'local-ephemeral',
+  durableDatabase: Boolean(pool)
 }));
 
 app.post('/api/ai/chat', rateLimit({ windowMs: 600000, max: 20 }), async (req, res) => {
@@ -252,10 +293,11 @@ app.post('/api/ai/write-ad', rateLimit({ windowMs: 600000, max: 12 }), async (re
   }
 });
 
-app.get('/api/ads', (req, res) => {
+app.get('/api/ads', async (req, res) => {
   // Only verified, paid listings are public.
   res.set('Cache-Control', 'no-store');
-  res.json(readAds().filter(ad => ad.status === 'Paid' && (!ad.paidUntil || new Date(ad.paidUntil).getTime() > Date.now())).map(({ paymentStatus: _, ...ad }) => ad));
+  const ads = await readAds();
+  res.json(ads.filter(ad => ad.status === 'Paid' && (!ad.paidUntil || new Date(ad.paidUntil).getTime() > Date.now())).map(({ paymentStatus: _, ...ad }) => ad));
 });
 
 
@@ -298,7 +340,7 @@ app.post('/api/upload-video', rateLimit({ windowMs: 600000, max: 8 }), async (re
   }
 });
 
-app.post('/api/ads', rateLimit({ windowMs: 600000, max: 10 }), (req, res) => {
+app.post('/api/ads', rateLimit({ windowMs: 600000, max: 10 }), async (req, res) => {
   const body = req.body || {};
   const ad = {
     id: `ad-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
@@ -320,16 +362,16 @@ app.post('/api/ads', rateLimit({ windowMs: 600000, max: 10 }), (req, res) => {
   if (ad.desc.length > 2000 || ad.category.length > 60 || !safeMediaUrl(ad.image) || !safeMediaUrl(ad.video)) {
     return res.status(400).json({ error: 'Maelezo ni marefu sana au media URL si salama.' });
   }
-  const ads = readAds();
+  const ads = await readAds();
   ads.unshift(ad);
-  writeAds(ads);
+  await writeAds(ads);
   return res.status(201).json(ad);
 });
 
-app.get('/api/admin/ads', rateLimit({ windowMs: 60000, max: 30 }), adminOnly, (req, res) => res.json(readAds()));
+app.get('/api/admin/ads', rateLimit({ windowMs: 60000, max: 30 }), adminOnly, async (req, res) => res.json(await readAds()));
 
-app.get('/api/admin/stats', rateLimit({ windowMs: 60000, max: 30 }), adminOnly, (req, res) => {
-  const ads = readAds();
+app.get('/api/admin/stats', rateLimit({ windowMs: 60000, max: 30 }), adminOnly, async (req, res) => {
+  const ads = await readAds();
   const paid = ads.filter((ad) => ad.status === 'Paid');
   const now = new Date();
   const startToday = new Date(now.getFullYear(), now.getMonth(), now.getDate());
@@ -388,7 +430,8 @@ app.post('/api/pesapal/register-ipn', rateLimit({ windowMs: 60000, max: 3 }), ad
 
 app.post('/api/pesapal/pay', rateLimit({ windowMs: 600000, max: 6 }), async (req, res) => {
   const body = req.body || {};
-  const ad = readAds().find((item) => item.id === text(body.adId));
+  const currentAds = await readAds();
+  const ad = currentAds.find((item) => item.id === text(body.adId));
   if (!ad) return res.status(404).json({ error: 'Advertisement not found.' });
   if (ad.status === 'Paid' && (!ad.paidUntil || new Date(ad.paidUntil).getTime() > Date.now())) return res.status(409).json({ error: 'Tangazo hili tayari limelipiwa na bado linaendelea. Weka tangazo jipya kwa kifurushi kingine.' });
   if (!process.env.PESAPAL_IPN_ID) return res.status(503).json({ error: 'Payment is not configured: register the PesaPal IPN first.' });
@@ -422,7 +465,7 @@ app.post('/api/pesapal/pay', rateLimit({ windowMs: 600000, max: 6 }), async (req
     });
     const redirectUrl = data.redirect_url || data.redirectUrl;
     if (!redirectUrl) throw new Error('PesaPal returned no redirect URL.');
-    writeAds(readAds().map((item) => item.id === ad.id
+    await writeAds(currentAds.map((item) => item.id === ad.id
       ? { ...item, orderReference: reference, status: 'Awaiting payment', packageType, packageAmount: amount, packageDurationDays: selectedPackage.durationDays, paidAt: null, paidUntil: null, orderTrackingId: null }
       : item));
     return res.json({ ok: true, orderId: data.order_tracking_id || data.orderTrackingId || reference, orderReference: reference, redirect_url: redirectUrl });
@@ -486,4 +529,11 @@ app.use((error, req, res, next) => {
   return res.status(500).json({ error: 'Hitilafu ya ndani ya mfumo.' });
 });
 
-app.listen(PORT, () => console.log(`SokoAds listening on port ${PORT} (${PESAPAL_ENV})`));
+async function start() {
+  if (pool) await ensureDatabase();
+  app.listen(PORT, () => console.log(`SokoAds listening on port ${PORT} (${PESAPAL_ENV}; ${pool ? 'postgres' : 'local-json'})`));
+}
+start().catch(error => {
+  console.error('SokoAds startup failed:', error.message);
+  process.exit(1);
+});
