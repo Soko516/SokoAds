@@ -92,6 +92,25 @@ function asyncRoute(handler) {
   return (req, res, next) => Promise.resolve(handler(req, res, next)).catch(next);
 }
 
+// Conservative first-pass marketplace screening. Clear listings are auto-approved;
+// risky or ambiguous content is held for the owner instead of being published.
+function moderateListing(ad) {
+  const content = [ad.name, ad.category, ad.desc].join(' ').toLowerCase();
+  const blocked = [
+    /\\b(firearms?|guns?|ammunition|bullets?|explosives?|grenades?|bombs?)\\b/i,
+    /\\b(cocaine|heroin|meth(?:amphetamine)?|marijuana|cannabis|weed|fentanyl| narcotics?)\\b/i,
+    /\\b(counterfeit|fake branded|replica branded|stolen goods?)\\b/i,
+    /\\b(escort services?|sexual services?|prostitut(?:ion|e)|pornograph(?:y|ic))\\b/i,
+    /\\b(human trafficking|child exploitation)\\b/i,
+    /\\b(bangi|dawa za kulevya|silaha|risasi|milipuko|bidhaa za wizi)\\b/i
+  ];
+  const reasons = [];
+  if (blocked.some(pattern => pattern.test(content))) reasons.push('Potentially prohibited or unsafe item/service');
+  if (!ad.name || !ad.category || !Number.isFinite(Number(ad.price)) || Number(ad.price) <= 0) reasons.push('Incomplete listing information');
+  if (ad.name.length > 100 || ad.desc.length > 1500) reasons.push('Listing needs manual content review');
+  return { status: reasons.length ? 'review' : 'approved', reasons, checkedAt: new Date().toISOString(), method: 'automated-rules' };
+}
+
 function text(value, fallback = '') {
   return typeof value === 'string' && value.trim() ? value.trim() : fallback;
 }
@@ -228,7 +247,7 @@ async function verifyAndSave(trackingId, reference) {
   const effectiveStatus = previous.status === 'Paid' ? 'Paid' : status;
   const paidAt = effectiveStatus === 'Paid' ? (previous.paidAt || new Date().toISOString()) : previous.paidAt;
   const paidUntil = effectiveStatus === 'Paid' ? (previous.paidUntil || new Date(new Date(paidAt).getTime() + Math.max(1, Number(previous.packageDurationDays || 1)) * 86400000).toISOString()) : previous.paidUntil;
-  ads[index] = { ...previous, status: effectiveStatus, orderTrackingId: trackingId, paymentStatus: result, paidAt, paidUntil, featured: effectiveStatus === 'Paid' && ['Featured', 'Business', 'Video Boost'].includes(previous.packageType) };
+  ads[index] = { ...previous, status: effectiveStatus, orderTrackingId: trackingId, paymentStatus: result, paidAt, paidUntil, featured: effectiveStatus === 'Paid' && previous.moderationStatus !== 'review' && ['Featured', 'Business', 'Video Boost'].includes(previous.packageType) };
   await writeAds(ads);
   return { status, ...result };
 }
@@ -270,6 +289,7 @@ app.get('/health', (req, res) => res.json({
   paymentConfigured: Boolean(process.env.PESAPAL_CONSUMER_KEY && process.env.PESAPAL_CONSUMER_SECRET),
   ipnConfigured: Boolean(process.env.PESAPAL_IPN_ID),
   aiConfigured: Boolean(process.env.OPENAI_API_KEY),
+  autonomousModeration: true,
   adminPasswordConfigured: ADMIN_PASSWORD.length >= 12,
   mediaStorage: cloudinaryConfigured ? 'cloudinary' : cloudinaryAnyConfigured ? 'cloudinary-misconfigured' : 'local-ephemeral',
   durableMediaStorage: cloudinaryConfigured,
@@ -302,7 +322,7 @@ app.get('/api/ads', asyncRoute(async (req, res) => {
   // Only verified, paid listings are public.
   res.set('Cache-Control', 'no-store');
   const ads = await readAds();
-  res.json(ads.filter(ad => ad.status === 'Paid' && (!ad.paidUntil || new Date(ad.paidUntil).getTime() > Date.now())).map(({ paymentStatus: _, sellerTokenHash: __, ...ad }) => ad));
+  res.json(ads.filter(ad => ad.status === 'Paid' && ad.moderationStatus !== 'review' && ad.moderationStatus !== 'rejected' && (!ad.paidUntil || new Date(ad.paidUntil).getTime() > Date.now())).map(({ paymentStatus: _, sellerTokenHash: __, moderation: ___, ...ad }) => ad));
 }));
 
 
@@ -372,6 +392,9 @@ app.post('/api/ads', rateLimit({ windowMs: 600000, max: 10 }), asyncRoute(async 
   if (ad.desc.length > 2000 || ad.category.length > 60 || !safeMediaUrl(ad.image) || !safeMediaUrl(ad.video)) {
     return res.status(400).json({ error: 'Maelezo ni marefu sana au media URL si salama.' });
   }
+  ad.moderation = moderateListing(ad);
+  ad.moderationStatus = ad.moderation.status;
+  ad.moderationReason = ad.moderation.reasons.join('; ');
   const ads = await readAds();
   ads.unshift(ad);
   await writeAds(ads);
@@ -400,6 +423,40 @@ app.post('/api/ads/:id/engagement', rateLimit({ windowMs: 60000, max: 60 }), asy
 }));
 
 app.get('/api/admin/ads', rateLimit({ windowMs: 60000, max: 30 }), adminOnly, asyncRoute(async (req, res) => res.json(await readAds())));
+
+app.post('/api/admin/ads/:id/moderation', rateLimit({ windowMs: 60000, max: 20 }), adminOnly, asyncRoute(async (req, res) => {
+  const decision = String(req.body?.decision || '').toLowerCase();
+  if (!['approve', 'reject'].includes(decision)) return res.status(400).json({ error: 'Decision must be approve or reject.' });
+  const ads = await readAds();
+  const index = ads.findIndex(ad => ad.id === req.params.id);
+  if (index < 0) return res.status(404).json({ error: 'Listing not found.' });
+  const ad = ads[index];
+  ad.moderationStatus = decision === 'approve' ? 'approved' : 'rejected';
+  ad.moderationReason = decision === 'approve' ? '' : 'Rejected by owner';
+  ad.moderationReviewedAt = new Date().toISOString();
+  if (decision === 'approve' && ad.status === 'Paid' && ['Featured', 'Business', 'Video Boost'].includes(ad.packageType)) ad.featured = true;
+  if (decision === 'reject') ad.featured = false;
+  await writeAds(ads);
+  res.json({ ok: true, id: ad.id, moderationStatus: ad.moderationStatus, listingStatus: ad.status });
+}));
+
+// Called by an external scheduler when configured; safe to run repeatedly.
+app.post('/api/admin/automation/run', rateLimit({ windowMs: 60000, max: 5 }), adminOnly, asyncRoute(async (req, res) => {
+  const ads = await readAds();
+  const now = Date.now();
+  let expired = 0;
+  for (const ad of ads) {
+    if (ad.status === 'Paid' && ad.paidUntil && new Date(ad.paidUntil).getTime() <= now) {
+      ad.status = 'Expired';
+      ad.featured = false;
+      ad.expiredAt = new Date(now).toISOString();
+      expired++;
+    }
+  }
+  if (expired) await writeAds(ads);
+  const reviewQueue = ads.filter(ad => ad.moderationStatus === 'review').length;
+  res.json({ ok: true, ranAt: new Date(now).toISOString(), expired, reviewQueue, totalListings: ads.length });
+}));
 
 app.get('/api/admin/stats', rateLimit({ windowMs: 60000, max: 30 }), adminOnly, asyncRoute(async (req, res) => {
   const ads = await readAds();
