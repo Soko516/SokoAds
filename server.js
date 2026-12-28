@@ -18,6 +18,7 @@ const PUBLIC_BASE_URL = String(process.env.PUBLIC_BASE_URL || `http://localhost:
 const CLOUDINARY_CLOUD_NAME = String(process.env.CLOUDINARY_CLOUD_NAME || '');
 const CLOUDINARY_API_KEY = String(process.env.CLOUDINARY_API_KEY || '');
 const CLOUDINARY_API_SECRET = String(process.env.CLOUDINARY_API_SECRET || '');
+const cloudinaryAnyConfigured = Boolean(CLOUDINARY_CLOUD_NAME || CLOUDINARY_API_KEY || CLOUDINARY_API_SECRET);
 const cloudinaryConfigured = Boolean(CLOUDINARY_CLOUD_NAME && CLOUDINARY_API_KEY && CLOUDINARY_API_SECRET);
 
 if (!['SANDBOX', 'LIVE'].includes(PESAPAL_ENV)) throw new Error('PESAPAL_ENV must be SANDBOX or LIVE.');
@@ -179,12 +180,13 @@ async function verifyAndSave(trackingId, reference) {
   const status = paymentStatus(result);
   const ads = readAds();
   const index = ads.findIndex((ad) => ad.orderReference === reference);
-  if (index >= 0) {
-    const paidAt = status === 'Paid' ? (ads[index].paidAt || new Date().toISOString()) : ads[index].paidAt;
-    const paidUntil = status === 'Paid' ? new Date(new Date(paidAt).getTime() + Math.max(1, Number(ads[index].packageDurationDays || 1)) * 86400000).toISOString() : ads[index].paidUntil;
-    ads[index] = { ...ads[index], status, orderTrackingId: trackingId, paymentStatus: result, paidAt, paidUntil, featured: status === 'Paid' && ['Featured', 'Business', 'Video Boost'].includes(ads[index].packageType) };
-    writeAds(ads);
-  }
+  if (index < 0) throw new Error('Payment reference was not found.');
+  const previous = ads[index];
+  const effectiveStatus = previous.status === 'Paid' ? 'Paid' : status;
+  const paidAt = effectiveStatus === 'Paid' ? (previous.paidAt || new Date().toISOString()) : previous.paidAt;
+  const paidUntil = effectiveStatus === 'Paid' ? (previous.paidUntil || new Date(new Date(paidAt).getTime() + Math.max(1, Number(previous.packageDurationDays || 1)) * 86400000).toISOString()) : previous.paidUntil;
+  ads[index] = { ...previous, status: effectiveStatus, orderTrackingId: trackingId, paymentStatus: result, paidAt, paidUntil, featured: effectiveStatus === 'Paid' && ['Featured', 'Business', 'Video Boost'].includes(previous.packageType) };
+  writeAds(ads);
   return { status, ...result };
 }
 
@@ -223,7 +225,7 @@ app.get('/health', (req, res) => res.json({
   env: PESAPAL_ENV,
   paymentConfigured: Boolean(process.env.PESAPAL_CONSUMER_KEY && process.env.PESAPAL_CONSUMER_SECRET),
   ipnConfigured: Boolean(process.env.PESAPAL_IPN_ID),
-  mediaStorage: cloudinaryConfigured ? 'cloudinary' : 'local-ephemeral',
+  mediaStorage: cloudinaryConfigured ? 'cloudinary' : cloudinaryAnyConfigured ? 'cloudinary-misconfigured' : 'local-ephemeral',
   durableMediaStorage: cloudinaryConfigured
 }));
 
@@ -426,7 +428,7 @@ app.post('/api/pesapal/pay', rateLimit({ windowMs: 600000, max: 6 }), async (req
   }
 });
 
-app.get('/api/pesapal/status', async (req, res) => {
+app.get('/api/pesapal/status', rateLimit({ windowMs: 60000, max: 20 }), async (req, res) => {
   const trackingId = text(req.query.OrderTrackingId || req.query.orderTrackingId);
   if (!trackingId) return res.status(400).json({ error: 'Missing OrderTrackingId.' });
   try {
