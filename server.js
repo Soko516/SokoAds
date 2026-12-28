@@ -199,7 +199,7 @@ app.post('/api/upload-image', (req, res) => {
 app.post('/api/upload-video', (req, res) => {
   try {
     const dataUrl = text(req.body?.dataUrl);
-    const match = dataUrl.match(/^data:video\\/(mp4|webm);base64,([\\s\\S]+)$/i);
+    const match = dataUrl.match(/^data:video\/(mp4|webm);base64,([\s\\S]+)$/i);
     if (!match) return res.status(400).json({ error: 'Tuma video ya MP4 au WebM.' });
     const buffer = Buffer.from(match[2], 'base64');
     if (!buffer.length || buffer.length > 10 * 1024 * 1024) return res.status(413).json({ error: 'Video iwe chini ya 10MB kwa sasa.' });
