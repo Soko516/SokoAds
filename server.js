@@ -2,6 +2,8 @@ const express = require('express');
 const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
+const dns = require('dns').promises;
+const net = require('net');
 const { Pool } = require('pg');
 const dotenv = require('dotenv');
 dotenv.config();
@@ -321,6 +323,18 @@ app.post('/api/ai/chat', rateLimit({ windowMs: 600000, max: 20 }), async (req, r
 function decodeProductText(value) {
   return String(value || '').replace(/&amp;/g, '&').replace(/&quot;/g, '"').replace(/&#39;|&apos;/g, "'").replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&#(\\d+);/g, (_, n) => String.fromCharCode(Number(n))).replace(/&#x([\\da-f]+);/gi, (_, n) => String.fromCharCode(parseInt(n, 16))).replace(/<[^>]*>/g, ' ').replace(/\\s+/g, ' ').trim();
 }
+function isPublicAddress(address) {
+  const version = net.isIP(address);
+  if (version === 4) {
+    const p = address.split('.').map(Number);
+    return !(p[0] === 0 || p[0] === 10 || p[0] === 127 || p[0] >= 224 || (p[0] === 169 && p[1] === 254) || (p[0] === 172 && p[1] >= 16 && p[1] <= 31) || (p[0] === 192 && p[1] === 168) || (p[0] === 100 && p[1] >= 64 && p[1] <= 127));
+  }
+  if (version === 6) {
+    const a = address.toLowerCase();
+    return !(a === '::' || a === '::1' || a.startsWith('fc') || a.startsWith('fd') || a.startsWith('fe8') || a.startsWith('fe9') || a.startsWith('fea') || a.startsWith('feb') || a.startsWith('::ffff:'));
+  }
+  return false;
+}
 function productMetadata(html, pageUrl) {
   const meta = (key) => {
     const escaped = key.replace(/[.*+?^${}()|[\\]\\\\]/g, '\\\\app.post('/api/ai/write-ad', rateLimit({ windowMs: 600000, max: 12 }), async (req, res) => {');
@@ -359,6 +373,8 @@ app.post('/api/product-preview', rateLimit({ windowMs: 600000, max: 12 }), async
     if (!['http:', 'https:'].includes(target.protocol) || target.username || target.password || target.hostname === 'localhost' || /^127\\.|^10\\.|^192\\.168\\.|^169\\.254\\.|^172\\.(1[6-9]|2\\d|3[01])\\./.test(target.hostname)) {
       return res.status(400).json({ error: 'Link hii hairuhusiwi.' });
     }
+    const resolved = await dns.lookup(target.hostname, { all: true, verbatim: true });
+    if (!resolved.length || resolved.some(item => !isPublicAddress(item.address))) return res.status(400).json({ error: 'Anwani ya tovuti hii hairuhusiwi.' });
     const response = await fetch(target.href, { headers: { 'User-Agent': 'Mozilla/5.0 (compatible; SokoAdsProductPreview/1.0)', Accept: 'text/html,application/xhtml+xml' }, redirect: 'error', signal: AbortSignal.timeout(12000) });
     if (!response.ok) throw new Error('Tovuti haikuruhusu kusoma taarifa za bidhaa (' + response.status + ').');
     const type = response.headers.get('content-type') || '';
