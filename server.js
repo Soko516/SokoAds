@@ -98,7 +98,7 @@ function moderateListing(ad) {
   const content = [ad.name, ad.category, ad.desc].join(' ').toLowerCase();
   const blocked = [
     /\\b(firearms?|guns?|ammunition|bullets?|explosives?|grenades?|bombs?)\\b/i,
-    /\\b(cocaine|heroin|meth(?:amphetamine)?|marijuana|cannabis|weed|fentanyl| narcotics?)\\b/i,
+    /\\b(cocaine|heroin|meth(?:amphetamine)?|marijuana|cannabis|weed|fentanyl|narcotics?)\\b/i,
     /\\b(counterfeit|fake branded|replica branded|stolen goods?)\\b/i,
     /\\b(escort services?|sexual services?|prostitut(?:ion|e)|pornograph(?:y|ic))\\b/i,
     /\\b(human trafficking|child exploitation)\\b/i,
@@ -617,9 +617,27 @@ app.use((error, req, res, next) => {
   return res.status(500).json({ error: 'Hitilafu ya ndani ya mfumo.' });
 });
 
+async function runScheduledAutomation() {
+  try {
+    const ads = await readAds();
+    const now = Date.now();
+    let expired = 0;
+    for (const ad of ads) {
+      if (ad.status === 'Paid' && ad.paidUntil && new Date(ad.paidUntil).getTime() <= now) {
+        ad.status = 'Expired'; ad.featured = false; ad.expiredAt = new Date(now).toISOString(); expired++;
+      }
+    }
+    if (expired) await writeAds(ads);
+    console.log(`[automation] checked ${ads.length} listings; expired ${expired}; review queue ${ads.filter(ad => ad.moderationStatus === 'review').length}`);
+  } catch (error) { console.error('[automation] scheduled run failed:', error.message); }
+}
+
 async function start() {
   if (pool) await ensureDatabase();
   app.listen(PORT, () => console.log(`SokoAds listening on port ${PORT} (${PESAPAL_ENV}; ${pool ? 'postgres' : 'local-json'})`));
+  await runScheduledAutomation();
+  const automationTimer = setInterval(runScheduledAutomation, 15 * 60 * 1000);
+  if (typeof automationTimer.unref === 'function') automationTimer.unref();
 }
 start().catch(error => {
   console.error('SokoAds startup failed:', error.message);
