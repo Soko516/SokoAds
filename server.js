@@ -7,6 +7,7 @@ const dotenv = require('dotenv');
 dotenv.config();
 const ai = require('./ai');
 const havana = require('./havana-ai');
+const { mountGrowth } = require('./growth-engine');
 
 const app = express();
 const PORT = Number(process.env.PORT) || 3000;
@@ -264,6 +265,8 @@ app.use((req, res, next) => {
 app.use(express.json({ limit: '14mb', strict: true }));
 app.use('/uploads', express.static(UPLOAD_DIR, { maxAge: '1d', immutable: true, acceptRanges: true }));
 
+const growth = mountGrowth(app, { pool, rateLimit, adminOnly });
+
 app.get('/havana', (req, res) => res.sendFile(path.join(__dirname, 'havana-ai.html')));
 
 // Private admin entry point; admin data APIs remain protected by adminOnly.
@@ -395,11 +398,13 @@ app.post('/api/ads', rateLimit({ windowMs: 600000, max: 10 }), asyncRoute(async 
   ad.moderation = moderateListing(ad);
   ad.moderationStatus = ad.moderation.status;
   ad.moderationReason = ad.moderation.reasons.join('; ');
+  const freeAd = pool ? await growth.applyWelcomeAd(req, ad) : false;
   const ads = await readAds();
   ads.unshift(ad);
   await writeAds(ads);
   const { sellerTokenHash: _sellerTokenHash, ...sellerVisibleAd } = ad;
-  return res.status(201).json({ ...sellerVisibleAd, sellerToken });
+  if (freeAd && pool) await growth.completeFirstAdReferral(ad.welcomeMemberId);
+  return res.status(201).json({ ...sellerVisibleAd, sellerToken, freeAd });
 }));
 
 app.get('/api/seller/ads', rateLimit({ windowMs: 60000, max: 20 }), asyncRoute(async (req, res) => {
@@ -633,7 +638,7 @@ async function runScheduledAutomation() {
 }
 
 async function start() {
-  if (pool) await ensureDatabase();
+  if (pool) { await ensureDatabase(); await growth.init(); }
   app.listen(PORT, () => console.log(`SokoAds listening on port ${PORT} (${PESAPAL_ENV}; ${pool ? 'postgres' : 'local-json'})`));
   await runScheduledAutomation();
   const automationTimer = setInterval(runScheduledAutomation, 15 * 60 * 1000);
