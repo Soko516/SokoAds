@@ -120,7 +120,7 @@ async function verifyAndSave(trackingId, reference) {
 }
 
 app.disable('x-powered-by');
-app.use(express.json({ limit: '6mb' }));
+app.use(express.json({ limit: '18mb' }));
 app.use('/uploads', express.static(UPLOAD_DIR));
 
 app.get('/havana', (req, res) => res.sendFile(path.join(__dirname, 'havana-ai.html')));
@@ -196,6 +196,23 @@ app.post('/api/upload-image', (req, res) => {
   }
 });
 
+app.post('/api/upload-video', (req, res) => {
+  try {
+    const dataUrl = text(req.body?.dataUrl);
+    const match = dataUrl.match(/^data:video\\/(mp4|webm);base64,([\\s\\S]+)$/i);
+    if (!match) return res.status(400).json({ error: 'Tuma video ya MP4 au WebM.' });
+    const buffer = Buffer.from(match[2], 'base64');
+    if (!buffer.length || buffer.length > 10 * 1024 * 1024) return res.status(413).json({ error: 'Video iwe chini ya 10MB kwa sasa.' });
+    if (!fs.existsSync(UPLOAD_DIR)) fs.mkdirSync(UPLOAD_DIR, { recursive: true });
+    const filename = `video-${Date.now()}-${Math.random().toString(36).slice(2,8)}.${match[1].toLowerCase()}`;
+    fs.writeFileSync(path.join(UPLOAD_DIR, filename), buffer);
+    return res.status(201).json({ ok: true, url: `/uploads/${filename}`, sizeBytes: buffer.length });
+  } catch (error) {
+    console.error('Video upload failed:', error.message);
+    return res.status(500).json({ error: 'Imeshindikana kuhifadhi video.' });
+  }
+});
+
 app.post('/api/ads', (req, res) => {
   const body = req.body || {};
   const ad = {
@@ -206,6 +223,7 @@ app.post('/api/ads', (req, res) => {
     phone: text(body.phone),
     desc: text(body.desc, ''),
     image: text(body.image, ''),
+    video: text(body.video, ''),
     featured: false,
     status: 'Pending',
     createdAt: new Date().toISOString()
