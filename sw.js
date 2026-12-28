@@ -1,5 +1,5 @@
-const CACHE='sokoads-v3';
-const APP_SHELL=['/','/index.html','/manifest.json','/icon.svg'];
+const CACHE='sokoads-v4';
+const APP_SHELL=['/','/index.html','/manifest.json','/icon.svg','/seller'];
 
 self.addEventListener('install',event=>{
   event.waitUntil(
