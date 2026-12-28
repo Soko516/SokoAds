@@ -440,8 +440,8 @@ app.post('/api/admin/ads', rateLimit({ windowMs: 60000, max: 20 }), adminOnly, a
     paidUntil: new Date(Date.now() + 30 * 86400000).toISOString(), createdAt: new Date().toISOString(),
     ownerCreated: true
   };
-  const digits = ad.phone.replace(/\\D/g, '');
-  if (!ad.name || ad.name.length > 120 || !/^\\+?[0-9()\\s-]{8,20}$/.test(ad.phone) || digits.length < 8 || digits.length > 15 || !Number.isFinite(ad.price) || ad.price <= 0 || ad.price > 1000000000000) {
+  const digits = ad.phone.replace(/\D/g, '');
+  if (!ad.name || ad.name.length > 120 || !/^\+?[0-9()\s-]{8,20}$/.test(ad.phone) || digits.length < 8 || digits.length > 15 || !Number.isFinite(ad.price) || ad.price <= 0 || ad.price > 1000000000000) {
     return res.status(400).json({ error: 'Weka jina, bei na namba ya simu sahihi.' });
   }
   if (ad.desc.length > 2000 || ad.category.length > 60 || !safeMediaUrl(ad.image) || !safeMediaUrl(ad.video)) {
