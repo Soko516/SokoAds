@@ -88,6 +88,10 @@ async function writeAds(ads) {
   await writeAdsToDatabase(ads);
 }
 
+function asyncRoute(handler) {
+  return (req, res, next) => Promise.resolve(handler(req, res, next)).catch(next);
+}
+
 function text(value, fallback = '') {
   return typeof value === 'string' && value.trim() ? value.trim() : fallback;
 }
@@ -293,12 +297,12 @@ app.post('/api/ai/write-ad', rateLimit({ windowMs: 600000, max: 12 }), async (re
   }
 });
 
-app.get('/api/ads', async (req, res) => {
+app.get('/api/ads', asyncRoute(async (req, res) => {
   // Only verified, paid listings are public.
   res.set('Cache-Control', 'no-store');
   const ads = await readAds();
   res.json(ads.filter(ad => ad.status === 'Paid' && (!ad.paidUntil || new Date(ad.paidUntil).getTime() > Date.now())).map(({ paymentStatus: _, ...ad }) => ad));
-});
+}));
 
 
 app.post('/api/upload-image', rateLimit({ windowMs: 600000, max: 20 }), async (req, res) => {
@@ -340,7 +344,7 @@ app.post('/api/upload-video', rateLimit({ windowMs: 600000, max: 8 }), async (re
   }
 });
 
-app.post('/api/ads', rateLimit({ windowMs: 600000, max: 10 }), async (req, res) => {
+app.post('/api/ads', rateLimit({ windowMs: 600000, max: 10 }), asyncRoute(async (req, res) => {
   const body = req.body || {};
   const ad = {
     id: `ad-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
@@ -366,11 +370,11 @@ app.post('/api/ads', rateLimit({ windowMs: 600000, max: 10 }), async (req, res) 
   ads.unshift(ad);
   await writeAds(ads);
   return res.status(201).json(ad);
-});
+}));
 
-app.get('/api/admin/ads', rateLimit({ windowMs: 60000, max: 30 }), adminOnly, async (req, res) => res.json(await readAds()));
+app.get('/api/admin/ads', rateLimit({ windowMs: 60000, max: 30 }), adminOnly, asyncRoute(async (req, res) => res.json(await readAds())));
 
-app.get('/api/admin/stats', rateLimit({ windowMs: 60000, max: 30 }), adminOnly, async (req, res) => {
+app.get('/api/admin/stats', rateLimit({ windowMs: 60000, max: 30 }), adminOnly, asyncRoute(async (req, res) => {
   const ads = await readAds();
   const paid = ads.filter((ad) => ad.status === 'Paid');
   const now = new Date();
@@ -412,7 +416,7 @@ app.get('/api/admin/stats', rateLimit({ windowMs: 60000, max: 30 }), adminOnly, 
       createdAt: ad.createdAt || ''
     }))
   });
-});
+}));
 
 app.post('/api/pesapal/register-ipn', rateLimit({ windowMs: 60000, max: 3 }), adminOnly, async (req, res) => {
   try {
@@ -428,7 +432,7 @@ app.post('/api/pesapal/register-ipn', rateLimit({ windowMs: 60000, max: 3 }), ad
   }
 });
 
-app.post('/api/pesapal/pay', rateLimit({ windowMs: 600000, max: 6 }), async (req, res) => {
+app.post('/api/pesapal/pay', rateLimit({ windowMs: 600000, max: 6 }), asyncRoute(async (req, res) => {
   const body = req.body || {};
   const currentAds = await readAds();
   const ad = currentAds.find((item) => item.id === text(body.adId));
@@ -472,9 +476,9 @@ app.post('/api/pesapal/pay', rateLimit({ windowMs: 600000, max: 6 }), async (req
   } catch (error) {
     return res.status(502).json({ ok: false, error: error.message || 'Payment request failed.' });
   }
-});
+}));
 
-app.get('/api/pesapal/status', rateLimit({ windowMs: 60000, max: 20 }), async (req, res) => {
+app.get('/api/pesapal/status', rateLimit({ windowMs: 60000, max: 20 }), asyncRoute(async (req, res) => {
   const trackingId = text(req.query.OrderTrackingId || req.query.orderTrackingId);
   if (!trackingId) return res.status(400).json({ error: 'Missing OrderTrackingId.' });
   try {
@@ -482,7 +486,7 @@ app.get('/api/pesapal/status', rateLimit({ windowMs: 60000, max: 20 }), async (r
   } catch (error) {
     return res.status(502).json({ error: error.message });
   }
-});
+}));
 
 function paymentData(req) {
   return { ...(req.query || {}), ...(req.body || {}) };
