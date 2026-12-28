@@ -110,7 +110,9 @@ async function verifyAndSave(trackingId, reference) {
   const ads = readAds();
   const index = ads.findIndex((ad) => ad.orderReference === reference);
   if (index >= 0) {
-    ads[index] = { ...ads[index], status, orderTrackingId: trackingId, paymentStatus: result, ...(status === 'Paid' && !ads[index].paidAt ? { paidAt: new Date().toISOString() } : {}) };
+    const paidAt = status === 'Paid' ? (ads[index].paidAt || new Date().toISOString()) : ads[index].paidAt;
+    const paidUntil = status === 'Paid' ? new Date(new Date(paidAt).getTime() + Math.max(1, Number(ads[index].packageDurationDays || 1)) * 86400000).toISOString() : ads[index].paidUntil;
+    ads[index] = { ...ads[index], status, orderTrackingId: trackingId, paymentStatus: result, paidAt, paidUntil, featured: status === 'Paid' && ['Featured', 'Business'].includes(ads[index].packageType) };
     writeAds(ads);
   }
   return { status, ...result };
@@ -168,7 +170,7 @@ app.post('/api/ai/write-ad', async (req, res) => {
 app.get('/api/ads', (req, res) => {
   // Only verified, paid listings are public.
   res.set('Cache-Control', 'no-store');
-  res.json(readAds().filter(ad => ad.status === 'Paid').map(({ paymentStatus: _, ...ad }) => ad));
+  res.json(readAds().filter(ad => ad.status === 'Paid' && (!ad.paidUntil || new Date(ad.paidUntil).getTime() > Date.now())).map(({ paymentStatus: _, ...ad }) => ad));
 });
 
 
@@ -202,7 +204,7 @@ app.post('/api/ads', (req, res) => {
     phone: text(body.phone),
     desc: text(body.desc, ''),
     image: text(body.image, ''),
-    featured: Boolean(body.featured),
+    featured: false,
     status: 'Pending',
     createdAt: new Date().toISOString()
   };
@@ -249,6 +251,7 @@ app.get('/api/admin/stats', adminOnly, (req, res) => {
       packageType: ad.packageType || (ad.featured ? 'Featured' : 'Basic'),
       amount: Number(ad.packageAmount || (String(ad.packageType).toLowerCase() === 'business' ? 25000 : ad.featured ? 5000 : 2000)),
       paidAt: ad.paidAt || '',
+      paidUntil: ad.paidUntil || '',
       status: ad.status,
       orderReference: ad.orderReference || '',
       orderTrackingId: ad.orderTrackingId || '',
