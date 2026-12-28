@@ -318,6 +318,60 @@ app.post('/api/ai/chat', rateLimit({ windowMs: 600000, max: 20 }), async (req, r
   }
 });
 
+function decodeProductText(value) {
+  return String(value || '').replace(/&amp;/g, '&').replace(/&quot;/g, '"').replace(/&#39;|&apos;/g, "'").replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&#(\\d+);/g, (_, n) => String.fromCharCode(Number(n))).replace(/&#x([\\da-f]+);/gi, (_, n) => String.fromCharCode(parseInt(n, 16))).replace(/<[^>]*>/g, ' ').replace(/\\s+/g, ' ').trim();
+}
+function productMetadata(html, pageUrl) {
+  const meta = (key) => {
+    const escaped = key.replace(/[.*+?^${}()|[\\]\\\\]/g, '\\\\app.post('/api/ai/write-ad', rateLimit({ windowMs: 600000, max: 12 }), async (req, res) => {');
+    const patterns = [
+      new RegExp('<meta[^>]+(?:property|name)=["\\']' + escaped + '["\\'][^>]+content=["\\']([^"\\']*)', 'i'),
+      new RegExp('<meta[^>]+content=["\\']([^"\\']*)["\\'][^>]+(?:property|name)=["\\']' + escaped + '["\\']', 'i')
+    ];
+    for (const re of patterns) { const m = html.match(re); if (m) return decodeProductText(m[1]); }
+    return '';
+  };
+  let product = {};
+  const scripts = html.match(/<script[^>]+type=["']application\\/ld\\+json["'][^>]*>[\\s\\S]*?<\\/script>/gi) || [];
+  const walk = (v) => {
+    if (!v || typeof v !== 'object' || product.name) return;
+    if (Array.isArray(v)) return v.forEach(walk);
+    const types = [].concat(v['@type'] || []).map(String);
+    if (types.includes('Product')) product = v;
+    if (v['@graph']) walk(v['@graph']);
+    if (!product.name) Object.values(v).forEach(x => { if (x && typeof x === 'object') walk(x); });
+  };
+  for (const script of scripts) { try { walk(JSON.parse(script.replace(/^<script[^>]*>|<\\/script>$/gi, ''))); } catch {} if (product.name) break; }
+  const offers = Array.isArray(product.offers) ? product.offers[0] : (product.offers || {});
+  const imageValue = Array.isArray(product.image) ? product.image[0] : (product.image || '');
+  const name = decodeProductText(product.name || meta('og:title') || meta('twitter:title') || '');
+  const description = decodeProductText(product.description || meta('og:description') || meta('description') || '');
+  const image = typeof imageValue === 'string' ? imageValue : (imageValue.url || imageValue.contentUrl || '');
+  const price = Number(offers.price || offers.lowPrice || meta('product:price:amount') || meta('og:price:amount') || '');
+  const currency = String(offers.priceCurrency || meta('product:price:currency') || meta('og:price:currency') || 'TZS').toUpperCase();
+  return { name, description, image: image ? new URL(image, pageUrl).href : (meta('og:image') ? new URL(meta('og:image'), pageUrl).href : ''), price: Number.isFinite(price) && price > 0 ? price : null, currency, sourceUrl: pageUrl };
+}
+app.post('/api/product-preview', rateLimit({ windowMs: 600000, max: 12 }), async (req, res) => {
+  try {
+    const raw = text(req.body?.url);
+    let target;
+    try { target = new URL(raw); } catch { return res.status(400).json({ error: 'Weka link sahihi ya bidhaa.' }); }
+    if (!['http:', 'https:'].includes(target.protocol) || target.username || target.password || target.hostname === 'localhost' || /^127\\.|^10\\.|^192\\.168\\.|^169\\.254\\.|^172\\.(1[6-9]|2\\d|3[01])\\./.test(target.hostname)) {
+      return res.status(400).json({ error: 'Link hii hairuhusiwi.' });
+    }
+    const response = await fetch(target.href, { headers: { 'User-Agent': 'Mozilla/5.0 (compatible; SokoAdsProductPreview/1.0)', Accept: 'text/html,application/xhtml+xml' }, redirect: 'error', signal: AbortSignal.timeout(12000) });
+    if (!response.ok) throw new Error('Tovuti haikuruhusu kusoma taarifa za bidhaa (' + response.status + ').');
+    const type = response.headers.get('content-type') || '';
+    if (!type.includes('text/html')) throw new Error('Link hii haionyeshi ukurasa wa bidhaa unaosomeka.');
+    const html = (await response.text()).slice(0, 1500000);
+    const data = productMetadata(html, target.href);
+    if (!data.name || !data.price) return res.status(422).json({ error: 'Sijaweza kupata jina na bei kutoka link hii. Tovuti inaweza kuficha bei au kuzuia usomaji wa taarifa.' });
+    return res.json({ ok: true, product: data });
+  } catch (error) {
+    return res.status(502).json({ error: error.name === 'TimeoutError' ? 'Tovuti imechelewa kujibu. Jaribu tena.' : (error.message || 'Imeshindikana kusoma link.') });
+  }
+});
+
 app.post('/api/ai/write-ad', rateLimit({ windowMs: 600000, max: 12 }), async (req, res) => {
   try {
     const result = await ai.writeAd(req.body || {});
