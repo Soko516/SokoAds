@@ -110,7 +110,7 @@ async function verifyAndSave(trackingId, reference) {
   const ads = readAds();
   const index = ads.findIndex((ad) => ad.orderReference === reference);
   if (index >= 0) {
-    ads[index] = { ...ads[index], status, orderTrackingId: trackingId, paymentStatus: result };
+    ads[index] = { ...ads[index], status, orderTrackingId: trackingId, paymentStatus: result, ...(status === 'Paid' && !ads[index].paidAt ? { paidAt: new Date().toISOString() } : {}) };
     writeAds(ads);
   }
   return { status, ...result };
@@ -123,7 +123,7 @@ app.use('/uploads', express.static(path.join(__dirname, 'uploads')));
 app.get('/havana', (req, res) => res.sendFile(path.join(__dirname, 'havana-ai.html')));
 
 // Private admin entry point; admin data APIs remain protected by adminOnly.
-app.get('/owner', (req, res) => res.sendFile(path.join(__dirname, 'index.html')));
+app.get('/owner', (req, res) => { res.set('X-Robots-Tag', 'noindex, nofollow'); res.set('Cache-Control', 'no-store'); res.sendFile(path.join(__dirname, 'owner.html')); });
 
 app.post('/api/havana/search', async (req, res) => {
   try {
@@ -166,7 +166,9 @@ app.post('/api/ai/write-ad', async (req, res) => {
 });
 
 app.get('/api/ads', (req, res) => {
-  res.json(readAds().map(({ paymentStatus: _, ...ad }) => ad));
+  // Only verified, paid listings are public.
+  res.set('Cache-Control', 'no-store');
+  res.json(readAds().filter(ad => ad.status === 'Paid').map(({ paymentStatus: _, ...ad }) => ad));
 });
 
 
@@ -223,8 +225,8 @@ app.get('/api/admin/stats', adminOnly, (req, res) => {
   const startWeek = new Date(startToday);
   startWeek.setDate(startToday.getDate() - startToday.getDay());
   const startMonth = new Date(now.getFullYear(), now.getMonth(), 1);
-  const revenue = (list) => list.reduce((sum, ad) => sum + Number(ad.packageAmount || (String(ad.packageType).toLowerCase() === 'featured' ? 5000 : 2000)), 0);
-  const created = (ad) => new Date(ad.createdAt || 0);
+  const revenue = (list) => list.reduce((sum, ad) => sum + Number(ad.packageAmount || (String(ad.packageType).toLowerCase() === 'featured' ? 5000 : String(ad.packageType).toLowerCase() === 'business' ? 25000 : 2000)), 0);
+  const created = (ad) => new Date(ad.paidAt || ad.createdAt || 0);
   res.json({
     ok: true,
     currency: 'TZS',
@@ -245,7 +247,8 @@ app.get('/api/admin/stats', adminOnly, (req, res) => {
       id: ad.id,
       name: ad.name,
       packageType: ad.packageType || (ad.featured ? 'Featured' : 'Basic'),
-      amount: Number(ad.packageAmount || (ad.featured ? 5000 : 2000)),
+      amount: Number(ad.packageAmount || (String(ad.packageType).toLowerCase() === 'business' ? 25000 : ad.featured ? 5000 : 2000)),
+      paidAt: ad.paidAt || '',
       status: ad.status,
       orderReference: ad.orderReference || '',
       orderTrackingId: ad.orderTrackingId || '',
@@ -276,8 +279,11 @@ app.post('/api/pesapal/pay', async (req, res) => {
 
   try {
     const reference = `SOKO-${Date.now()}-${ad.id.slice(-8)}`;
-    const packageType = text(body.packageType, 'Basic').toLowerCase() === 'featured' ? 'Featured' : 'Basic';
-    const amount = packageType === 'Featured' ? 5000 : 2000;
+    const requestedPackage = text(body.packageType, 'Basic').toLowerCase();
+    const packageConfig = { basic: { name: 'Basic', amount: 2000, durationDays: 1 }, featured: { name: 'Featured', amount: 5000, durationDays: 1 }, business: { name: 'Business', amount: 25000, durationDays: 30 } };
+    const selectedPackage = packageConfig[requestedPackage] || packageConfig.basic;
+    const packageType = selectedPackage.name;
+    const amount = selectedPackage.amount;
     const payload = {
       id: reference,
       currency: 'TZS',
@@ -299,7 +305,7 @@ app.post('/api/pesapal/pay', async (req, res) => {
     const redirectUrl = data.redirect_url || data.redirectUrl;
     if (!redirectUrl) throw new Error('PesaPal returned no redirect URL.');
     writeAds(readAds().map((item) => item.id === ad.id
-      ? { ...item, orderReference: reference, status: 'Awaiting payment', packageType, packageAmount: amount }
+      ? { ...item, orderReference: reference, status: 'Awaiting payment', packageType, packageAmount: amount, packageDurationDays: selectedPackage.durationDays }
       : item));
     return res.json({ ok: true, orderId: data.order_tracking_id || data.orderTrackingId || reference, orderReference: reference, redirect_url: redirectUrl });
   } catch (error) {
