@@ -225,6 +225,8 @@ app.get('/health', (req, res) => res.json({
   env: PESAPAL_ENV,
   paymentConfigured: Boolean(process.env.PESAPAL_CONSUMER_KEY && process.env.PESAPAL_CONSUMER_SECRET),
   ipnConfigured: Boolean(process.env.PESAPAL_IPN_ID),
+  aiConfigured: Boolean(process.env.OPENAI_API_KEY),
+  adminPasswordConfigured: ADMIN_PASSWORD.length >= 12,
   mediaStorage: cloudinaryConfigured ? 'cloudinary' : cloudinaryAnyConfigured ? 'cloudinary-misconfigured' : 'local-ephemeral',
   durableMediaStorage: cloudinaryConfigured
 }));
@@ -388,6 +390,7 @@ app.post('/api/pesapal/pay', rateLimit({ windowMs: 600000, max: 6 }), async (req
   const body = req.body || {};
   const ad = readAds().find((item) => item.id === text(body.adId));
   if (!ad) return res.status(404).json({ error: 'Advertisement not found.' });
+  if (ad.status === 'Paid' && (!ad.paidUntil || new Date(ad.paidUntil).getTime() > Date.now())) return res.status(409).json({ error: 'Tangazo hili tayari limelipiwa na bado linaendelea. Weka tangazo jipya kwa kifurushi kingine.' });
   if (!process.env.PESAPAL_IPN_ID) return res.status(503).json({ error: 'Payment is not configured: register the PesaPal IPN first.' });
 
   try {
@@ -420,7 +423,7 @@ app.post('/api/pesapal/pay', rateLimit({ windowMs: 600000, max: 6 }), async (req
     const redirectUrl = data.redirect_url || data.redirectUrl;
     if (!redirectUrl) throw new Error('PesaPal returned no redirect URL.');
     writeAds(readAds().map((item) => item.id === ad.id
-      ? { ...item, orderReference: reference, status: 'Awaiting payment', packageType, packageAmount: amount, packageDurationDays: selectedPackage.durationDays }
+      ? { ...item, orderReference: reference, status: 'Awaiting payment', packageType, packageAmount: amount, packageDurationDays: selectedPackage.durationDays, paidAt: null, paidUntil: null, orderTrackingId: null }
       : item));
     return res.json({ ok: true, orderId: data.order_tracking_id || data.orderTrackingId || reference, orderReference: reference, redirect_url: redirectUrl });
   } catch (error) {
