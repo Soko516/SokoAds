@@ -429,6 +429,31 @@ app.post('/api/ads/:id/engagement', rateLimit({ windowMs: 60000, max: 60 }), asy
 
 app.get('/api/admin/ads', rateLimit({ windowMs: 60000, max: 30 }), adminOnly, asyncRoute(async (req, res) => res.json(await readAds())));
 
+
+app.post('/api/admin/upload-image', rateLimit({ windowMs: 600000, max: 20 }), adminOnly, async (req, res) => {
+ try {
+  const dataUrl=text(req.body?.dataUrl), match=dataUrl.match(/^data:image\/(jpeg|jpg|png|webp);base64,([A-Za-z0-9+/]+={0,2})$/i);
+  if(!match||!validBase64(match[2])) return res.status(400).json({error:'Chagua picha halali ya JPG, PNG au WebP.'});
+  const ext=match[1].toLowerCase()==='jpeg'?'jpg':match[1].toLowerCase(), buffer=Buffer.from(match[2],'base64');
+  if(!buffer.length||buffer.length>5*1024*1024) return res.status(413).json({error:'Picha iwe chini ya 5MB.'});
+  if(!imageSignature(buffer,ext)) return res.status(400).json({error:'Muundo wa picha haujathibitishwa.'});
+  const filename=`owner-product-${Date.now()}-${crypto.randomBytes(4).toString('hex')}.${ext}`;
+  const stored=await storeMedia(buffer,filename,'image',ext==='jpg'?'image/jpeg':`image/${ext}`);
+  return res.status(201).json({ok:true,url:stored.url,storage:stored.storage});
+ } catch(error){console.error('Owner image upload failed:',error.message);return res.status(502).json({error:'Imeshindikana kuhifadhi picha. Hakikisha Cloudinary imewekwa Render.'});}
+});
+app.post('/api/admin/upload-video', rateLimit({ windowMs: 600000, max: 8 }), adminOnly, async (req, res) => {
+ try {
+  const dataUrl=text(req.body?.dataUrl), match=dataUrl.match(/^data:video\/(mp4|webm);base64,([A-Za-z0-9+/]+={0,2})$/i);
+  if(!match||!validBase64(match[2])) return res.status(400).json({error:'Chagua video halali ya MP4 au WebM.'});
+  const ext=match[1].toLowerCase(), buffer=Buffer.from(match[2],'base64');
+  if(!buffer.length||buffer.length>10*1024*1024) return res.status(413).json({error:'Video iwe chini ya 10MB.'});
+  if(!videoSignature(buffer,ext)) return res.status(400).json({error:'Muundo wa video haujathibitishwa.'});
+  const filename=`owner-video-${Date.now()}-${crypto.randomBytes(4).toString('hex')}.${ext}`;
+  const stored=await storeMedia(buffer,filename,'video',ext==='mp4'?'video/mp4':'video/webm');
+  return res.status(201).json({ok:true,url:stored.url,storage:stored.storage});
+ } catch(error){console.error('Owner video upload failed:',error.message);return res.status(502).json({error:'Imeshindikana kuhifadhi video. Hakikisha Cloudinary imewekwa Render.'});}
+});
 app.post('/api/admin/ads', rateLimit({ windowMs: 60000, max: 20 }), adminOnly, asyncRoute(async (req, res) => {
   const body = req.body || {};
   const ad = {
