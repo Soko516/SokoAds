@@ -1,6 +1,7 @@
 const express = require('express');
 const fs = require('fs');
 const path = require('path');
+const crypto = require('crypto');
 const dotenv = require('dotenv');
 dotenv.config();
 const ai = require('./ai');
@@ -14,6 +15,10 @@ const ADS_FILE = path.join(DATA_DIR, 'ads.json');
 const ADMIN_PASSWORD = String(process.env.ADMIN_PASSWORD || '');
 const PESAPAL_ENV = String(process.env.PESAPAL_ENV || 'SANDBOX').toUpperCase();
 const PUBLIC_BASE_URL = String(process.env.PUBLIC_BASE_URL || `http://localhost:${PORT}`).replace(/\/$/, '');
+const CLOUDINARY_CLOUD_NAME = String(process.env.CLOUDINARY_CLOUD_NAME || '');
+const CLOUDINARY_API_KEY = String(process.env.CLOUDINARY_API_KEY || '');
+const CLOUDINARY_API_SECRET = String(process.env.CLOUDINARY_API_SECRET || '');
+const cloudinaryConfigured = Boolean(CLOUDINARY_CLOUD_NAME && CLOUDINARY_API_KEY && CLOUDINARY_API_SECRET);
 
 if (!['SANDBOX', 'LIVE'].includes(PESAPAL_ENV)) throw new Error('PESAPAL_ENV must be SANDBOX or LIVE.');
 if (PESAPAL_ENV === 'LIVE' && ADMIN_PASSWORD.length < 12) {
@@ -52,10 +57,74 @@ function baseUrl() {
 }
 
 function adminOnly(req, res, next) {
-  if (!ADMIN_PASSWORD || req.get('x-admin-password') !== ADMIN_PASSWORD) {
-    return res.status(401).json({ error: 'Invalid admin password.' });
-  }
+  const supplied = Buffer.from(String(req.get('x-admin-password') || ''));
+  const expected = Buffer.from(ADMIN_PASSWORD);
+  const valid = expected.length >= 12 && supplied.length === expected.length && crypto.timingSafeEqual(supplied, expected);
+  if (!valid) return res.status(401).json({ error: 'Invalid admin password.' });
   next();
+}
+
+const rateBuckets = new Map();
+function rateLimit({ windowMs = 60000, max = 20, message = 'Too many requests. Tafadhali jaribu tena baadae.' } = {}) {
+  return (req, res, next) => {
+    const now = Date.now();
+    const key = `${req.ip || req.socket.remoteAddress || 'unknown'}:${req.path}`;
+    let bucket = rateBuckets.get(key);
+    if (!bucket || now >= bucket.resetAt) bucket = { count: 0, resetAt: now + windowMs };
+    bucket.count += 1;
+    rateBuckets.set(key, bucket);
+    if (rateBuckets.size > 5000) {
+      for (const [id, value] of rateBuckets) if (now >= value.resetAt) rateBuckets.delete(id);
+    }
+    res.set('RateLimit-Limit', String(max));
+    res.set('RateLimit-Remaining', String(Math.max(0, max - bucket.count)));
+    if (bucket.count > max) return res.status(429).json({ error: message });
+    next();
+  };
+}
+
+function validBase64(value) {
+  return typeof value === 'string' && value.length % 4 === 0 && /^[A-Za-z0-9+/]+={0,2}$/.test(value);
+}
+
+function imageSignature(buffer, ext) {
+  if (ext === 'jpg' || ext === 'jpeg') return buffer.length > 3 && buffer[0] === 0xff && buffer[1] === 0xd8 && buffer[2] === 0xff;
+  if (ext === 'png') return buffer.length > 8 && buffer.subarray(0, 8).equals(Buffer.from([0x89,0x50,0x4e,0x47,0x0d,0x0a,0x1a,0x0a]));
+  if (ext === 'webp') return buffer.length > 12 && buffer.toString('ascii',0,4) === 'RIFF' && buffer.toString('ascii',8,12) === 'WEBP';
+  return false;
+}
+
+function videoSignature(buffer, ext) {
+  if (ext === 'mp4') return buffer.length > 12 && buffer.toString('ascii',4,8) === 'ftyp';
+  if (ext === 'webm') return buffer.length > 4 && buffer.subarray(0,4).equals(Buffer.from([0x1a,0x45,0xdf,0xa3]));
+  return false;
+}
+
+async function storeMedia(buffer, filename, resourceType, mimeType) {
+  const anyCloudinary = CLOUDINARY_CLOUD_NAME || CLOUDINARY_API_KEY || CLOUDINARY_API_SECRET;
+  if (anyCloudinary && !cloudinaryConfigured) throw new Error('Cloudinary configuration is incomplete. Set CLOUDINARY_CLOUD_NAME, CLOUDINARY_API_KEY and CLOUDINARY_API_SECRET.');
+  if (cloudinaryConfigured) {
+    const timestamp = Math.floor(Date.now() / 1000);
+    const folder = 'sokoads';
+    const signature = crypto.createHash('sha1').update(`folder=${folder}&timestamp=${timestamp}${CLOUDINARY_API_SECRET}`).digest('hex');
+    const form = new FormData();
+    form.append('file', new Blob([buffer], { type: mimeType }), filename);
+    form.append('api_key', CLOUDINARY_API_KEY);
+    form.append('timestamp', String(timestamp));
+    form.append('folder', folder);
+    form.append('signature', signature);
+    const response = await fetch(`https://api.cloudinary.com/v1_1/${encodeURIComponent(CLOUDINARY_CLOUD_NAME)}/${resourceType}/upload`, { method: 'POST', body: form, signal: AbortSignal.timeout(30000) });
+    const result = await response.json().catch(() => ({}));
+    if (!response.ok || !result.secure_url) throw new Error(result.error?.message || 'Cloud media upload failed.');
+    return { url: result.secure_url, storage: 'cloudinary' };
+  }
+  if (!fs.existsSync(UPLOAD_DIR)) fs.mkdirSync(UPLOAD_DIR, { recursive: true });
+  fs.writeFileSync(path.join(UPLOAD_DIR, filename), buffer);
+  return { url: `/uploads/${filename}`, storage: 'local' };
+}
+
+function safeMediaUrl(value) {
+  return !value || value.startsWith('/uploads/') || /^https:\/\/res\.cloudinary\.com\/[a-zA-Z0-9_-]+\//.test(value);
 }
 
 async function pesapalRequest(endpoint, options = {}) {
@@ -120,15 +189,23 @@ async function verifyAndSave(trackingId, reference) {
 }
 
 app.disable('x-powered-by');
-app.use(express.json({ limit: '18mb' }));
-app.use('/uploads', express.static(UPLOAD_DIR));
+app.set('trust proxy', 1);
+app.use((req, res, next) => {
+  res.set('X-Content-Type-Options', 'nosniff');
+  res.set('Referrer-Policy', 'strict-origin-when-cross-origin');
+  res.set('X-Frame-Options', 'SAMEORIGIN');
+  res.set('Permissions-Policy', 'camera=(), microphone=(), geolocation=()');
+  next();
+});
+app.use(express.json({ limit: '14mb', strict: true }));
+app.use('/uploads', express.static(UPLOAD_DIR, { maxAge: '1d', immutable: true, acceptRanges: true }));
 
 app.get('/havana', (req, res) => res.sendFile(path.join(__dirname, 'havana-ai.html')));
 
 // Private admin entry point; admin data APIs remain protected by adminOnly.
 app.get('/owner', (req, res) => { res.set('X-Robots-Tag', 'noindex, nofollow'); res.set('Cache-Control', 'no-store'); res.sendFile(path.join(__dirname, 'owner.html')); });
 
-app.post('/api/havana/search', async (req, res) => {
+app.post('/api/havana/search', rateLimit({ windowMs: 600000, max: 10 }), async (req, res) => {
   try {
     if (req.body?.adultConfirmed !== true) return res.status(403).json({ error: '18+ confirmation is required.' });
     const query = text(req.body?.query);
@@ -145,10 +222,12 @@ app.get('/health', (req, res) => res.json({
   status: 'healthy',
   env: PESAPAL_ENV,
   paymentConfigured: Boolean(process.env.PESAPAL_CONSUMER_KEY && process.env.PESAPAL_CONSUMER_SECRET),
-  ipnConfigured: Boolean(process.env.PESAPAL_IPN_ID)
+  ipnConfigured: Boolean(process.env.PESAPAL_IPN_ID),
+  mediaStorage: cloudinaryConfigured ? 'cloudinary' : 'local-ephemeral',
+  durableMediaStorage: cloudinaryConfigured
 }));
 
-app.post('/api/ai/chat', async (req, res) => {
+app.post('/api/ai/chat', rateLimit({ windowMs: 600000, max: 20 }), async (req, res) => {
   try {
     const message = text(req.body?.message);
     if (!message) return res.status(400).json({ error: 'Message is required.' });
@@ -160,7 +239,7 @@ app.post('/api/ai/chat', async (req, res) => {
   }
 });
 
-app.post('/api/ai/write-ad', async (req, res) => {
+app.post('/api/ai/write-ad', rateLimit({ windowMs: 600000, max: 12 }), async (req, res) => {
   try {
     const result = await ai.writeAd(req.body || {});
     res.json({ ok:true, result });
@@ -176,44 +255,46 @@ app.get('/api/ads', (req, res) => {
 });
 
 
-app.post('/api/upload-image', (req, res) => {
+app.post('/api/upload-image', rateLimit({ windowMs: 600000, max: 20 }), async (req, res) => {
   try {
     const dataUrl = text(req.body?.dataUrl);
     if (!dataUrl || !/^data:image\/(jpeg|jpg|png|webp);base64,/i.test(dataUrl)) {
       return res.status(400).json({ error: 'Tuma picha ya JPG, PNG au WebP.' });
     }
-    const match = dataUrl.match(/^data:image\/(jpeg|jpg|png|webp);base64,(.+)$/i);
-    const ext = match[1].toLowerCase() === 'jpg' ? 'jpg' : match[1].toLowerCase();
+    const match = dataUrl.match(/^data:image\/(jpeg|jpg|png|webp);base64,([A-Za-z0-9+/]+={0,2})$/i);
+    if (!match || !validBase64(match[2])) return res.status(400).json({ error: 'Picha haijasomeka. Jaribu tena.' });
+    const ext = match[1].toLowerCase() === 'jpeg' ? 'jpg' : match[1].toLowerCase();
     const buffer = Buffer.from(match[2], 'base64');
-    if (buffer.length > 2 * 1024 * 1024) return res.status(413).json({ error: 'Picha ni kubwa sana. Tumia picha chini ya 2MB.' });
-    const uploadDir = UPLOAD_DIR;
-    if (!fs.existsSync(uploadDir)) fs.mkdirSync(uploadDir, { recursive: true });
-    const filename = `product-${Date.now()}-${Math.random().toString(36).slice(2,8)}.${ext}`;
-    fs.writeFileSync(path.join(uploadDir, filename), buffer);
-    return res.status(201).json({ ok: true, url: `/uploads/${filename}` });
+    if (!buffer.length || buffer.length > 2 * 1024 * 1024) return res.status(413).json({ error: 'Picha ni kubwa sana. Tumia picha chini ya 2MB.' });
+    if (!imageSignature(buffer, ext)) return res.status(400).json({ error: 'Muundo wa picha haujathibitishwa.' });
+    const filename = `product-${Date.now()}-${crypto.randomBytes(4).toString('hex')}.${ext}`;
+    const stored = await storeMedia(buffer, filename, 'image', ext === 'jpg' ? 'image/jpeg' : `image/${ext}`);
+    return res.status(201).json({ ok: true, url: stored.url, storage: stored.storage });
   } catch (error) {
-    return res.status(500).json({ error: 'Imeshindikana kuhifadhi picha.' });
+    console.error('Image upload failed:', error.message);
+    return res.status(502).json({ error: 'Imeshindikana kuhifadhi picha. ' + (cloudinaryConfigured ? 'Cloud storage haipatikani kwa sasa.' : '') });
   }
 });
 
-app.post('/api/upload-video', (req, res) => {
+app.post('/api/upload-video', rateLimit({ windowMs: 600000, max: 8 }), async (req, res) => {
   try {
     const dataUrl = text(req.body?.dataUrl);
-    const match = dataUrl.match(/^data:video\/(mp4|webm);base64,([\s\\S]+)$/i);
-    if (!match) return res.status(400).json({ error: 'Tuma video ya MP4 au WebM.' });
+    const match = dataUrl.match(/^data:video\/(mp4|webm);base64,([A-Za-z0-9+/]+={0,2})$/i);
+    if (!match || !validBase64(match[2])) return res.status(400).json({ error: 'Tuma video halali ya MP4 au WebM.' });
+    const ext = match[1].toLowerCase();
     const buffer = Buffer.from(match[2], 'base64');
     if (!buffer.length || buffer.length > 10 * 1024 * 1024) return res.status(413).json({ error: 'Video iwe chini ya 10MB kwa sasa.' });
-    if (!fs.existsSync(UPLOAD_DIR)) fs.mkdirSync(UPLOAD_DIR, { recursive: true });
-    const filename = `video-${Date.now()}-${Math.random().toString(36).slice(2,8)}.${match[1].toLowerCase()}`;
-    fs.writeFileSync(path.join(UPLOAD_DIR, filename), buffer);
-    return res.status(201).json({ ok: true, url: `/uploads/${filename}`, sizeBytes: buffer.length });
+    if (!videoSignature(buffer, ext)) return res.status(400).json({ error: 'Video file haijathibitishwa. Tumia MP4 au WebM halisi.' });
+    const filename = `video-${Date.now()}-${crypto.randomBytes(4).toString('hex')}.${ext}`;
+    const stored = await storeMedia(buffer, filename, 'video', ext === 'mp4' ? 'video/mp4' : 'video/webm');
+    return res.status(201).json({ ok: true, url: stored.url, sizeBytes: buffer.length, storage: stored.storage });
   } catch (error) {
     console.error('Video upload failed:', error.message);
     return res.status(500).json({ error: 'Imeshindikana kuhifadhi video.' });
   }
 });
 
-app.post('/api/ads', (req, res) => {
+app.post('/api/ads', rateLimit({ windowMs: 600000, max: 10 }), (req, res) => {
   const body = req.body || {};
   const ad = {
     id: `ad-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
@@ -228,8 +309,12 @@ app.post('/api/ads', (req, res) => {
     status: 'Pending',
     createdAt: new Date().toISOString()
   };
-  if (!ad.name || !ad.phone || !Number.isFinite(ad.price) || ad.price <= 0) {
-    return res.status(400).json({ error: 'Name, phone, and a positive price are required.' });
+  const digits = ad.phone.replace(/\D/g, '');
+  if (!ad.name || ad.name.length > 120 || !/^\+?[0-9()\s-]{8,20}$/.test(ad.phone) || digits.length < 8 || digits.length > 15 || !Number.isFinite(ad.price) || ad.price <= 0 || ad.price > 1000000000000) {
+    return res.status(400).json({ error: 'Weka jina halali, namba ya simu sahihi na bei inayokubalika.' });
+  }
+  if (ad.desc.length > 2000 || ad.category.length > 60 || !safeMediaUrl(ad.image) || !safeMediaUrl(ad.video)) {
+    return res.status(400).json({ error: 'Maelezo ni marefu sana au media URL si salama.' });
   }
   const ads = readAds();
   ads.unshift(ad);
@@ -237,9 +322,9 @@ app.post('/api/ads', (req, res) => {
   return res.status(201).json(ad);
 });
 
-app.get('/api/admin/ads', adminOnly, (req, res) => res.json(readAds()));
+app.get('/api/admin/ads', rateLimit({ windowMs: 60000, max: 30 }), adminOnly, (req, res) => res.json(readAds()));
 
-app.get('/api/admin/stats', adminOnly, (req, res) => {
+app.get('/api/admin/stats', rateLimit({ windowMs: 60000, max: 30 }), adminOnly, (req, res) => {
   const ads = readAds();
   const paid = ads.filter((ad) => ad.status === 'Paid');
   const now = new Date();
@@ -283,7 +368,7 @@ app.get('/api/admin/stats', adminOnly, (req, res) => {
   });
 });
 
-app.post('/api/pesapal/register-ipn', adminOnly, async (req, res) => {
+app.post('/api/pesapal/register-ipn', rateLimit({ windowMs: 60000, max: 3 }), adminOnly, async (req, res) => {
   try {
     const data = await authorized('/api/URLSetup/RegisterIPN', await token(), {
       method: 'POST',
@@ -297,7 +382,7 @@ app.post('/api/pesapal/register-ipn', adminOnly, async (req, res) => {
   }
 });
 
-app.post('/api/pesapal/pay', async (req, res) => {
+app.post('/api/pesapal/pay', rateLimit({ windowMs: 600000, max: 6 }), async (req, res) => {
   const body = req.body || {};
   const ad = readAds().find((item) => item.id === text(body.adId));
   if (!ad) return res.status(404).json({ error: 'Advertisement not found.' });
@@ -307,7 +392,8 @@ app.post('/api/pesapal/pay', async (req, res) => {
     const reference = `SOKO-${Date.now()}-${ad.id.slice(-8)}`;
     const requestedPackage = text(body.packageType, 'Basic').toLowerCase();
     const packageConfig = { basic: { name: 'Basic', amount: 2000, durationDays: 1 }, featured: { name: 'Featured', amount: 5000, durationDays: 1 }, business: { name: 'Business', amount: 25000, durationDays: 30 }, video_boost: { name: 'Video Boost', amount: 10000, durationDays: 7 } };
-    const selectedPackage = packageConfig[requestedPackage] || packageConfig.basic;
+    const selectedPackage = packageConfig[requestedPackage];
+    if (!selectedPackage) return res.status(400).json({ error: 'Chagua kifurushi halali cha tangazo.' });
     const packageType = selectedPackage.name;
     const amount = selectedPackage.amount;
     if (packageType === 'Video Boost' && !ad.video) return res.status(400).json({ error: 'Video Boost requires a product video. Upload an MP4 or WebM video first.' });
@@ -386,5 +472,13 @@ app.post('/api/pesapal/callback', paymentCallback);
 app.post('/api/pesapal/ipn', paymentNotification);
 app.use(express.static(__dirname, { extensions: ['html'] }));
 app.get('*', (req, res) => res.sendFile(path.join(__dirname, 'index.html')));
+
+app.use((error, req, res, next) => {
+  if (res.headersSent) return next(error);
+  if (error?.type === 'entity.too.large') return res.status(413).json({ error: 'Faili ni kubwa sana. Punguza ukubwa kisha jaribu tena.' });
+  if (error instanceof SyntaxError && error.status === 400) return res.status(400).json({ error: 'Request body si JSON halali.' });
+  console.error('Unhandled request error:', error.message);
+  return res.status(500).json({ error: 'Hitilafu ya ndani ya mfumo.' });
+});
 
 app.listen(PORT, () => console.log(`SokoAds listening on port ${PORT} (${PESAPAL_ENV})`));
