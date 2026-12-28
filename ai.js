@@ -8,65 +8,55 @@ function clean(value, fallback='') {
 function localChat(message, ads=[], language='sw') {
   const english = language === 'en';
   const q = clean(message).toLowerCase();
-
-  // Tanzanian-friendly budget parsing: 500000, 500,000 or 500.000
-  const budgetMatch = q.match(/(?:chini ya|under|less than|hadi|kwa)\s*(?:tsh|tzs)?\s*([\d,\.]+)/i);
+  const say = (sw, en) => english ? en : sw;
+  const money = value => 'TSh ' + Number(value || 0).toLocaleString('en-TZ');
+  const budgetMatch = q.match(/(?:chini ya|under|less than|hadi|kwa bajeti ya|budget(?: of)?|below)\s*(?:tsh|tzs)?\s*([\d,\.]+)/i);
   const budget = budgetMatch ? Number(budgetMatch[1].replace(/[,\.]/g, '')) : null;
+  const stopWords = new Set(['natafuta','tafuta','nina','nahitaji','nataka','chini','hadi','kwa','bei','ya','na','the','a','an','under','less','than','tsh','tzs','shilingi','ni','je','please','pls','find','me','looking','for','want','need','product','products','sell','selling','business','help','soko','ads']);
+  const words = q.split(/\s+/).map(w => w.replace(/[^\p{L}\p{N}]/gu, '')).filter(w => w.length >= 3 && !stopWords.has(w));
+  const active = ads.filter(a => a && Number(a.price) > 0);
+  const scored = active.map(ad => {
+    const hay = [ad.name, ad.category, ad.desc].map(v => String(v || '').toLowerCase()).join(' ');
+    return { ad, hits: words.filter(w => hay.includes(w)).length };
+  }).filter(x => (words.length === 0 || x.hits > 0) && (budget == null || Number(x.ad.price) <= budget))
+    .sort((a,b) => b.hits-a.hits || Number(a.ad.price)-Number(b.ad.price));
 
-  // Ignore common search words so the catalog match is based on the actual product/category.
-  const stopWords = new Set([
-    'natafuta','tafuta','nina','nahitaji','nataka','chini','hadi','kwa','bei',
-    'ya','na','the','a','an','under','less','than','tsh','tzs','shilingi',
-    'ni','je','please','pls'
-  ]);
-  const words = q.split(/\s+/)
-    .map(w => w.replace(/[^\p{L}\p{N}]/gu, ''))
-    .filter(w => w.length >= 3 && !stopWords.has(w));
+  const sellerIntent = /\b(seller|muuzaji|kuuza|mauzo|sales|business|biashara|customer|mteja|cross.?sell|upsell|downsell|ongeza wateja|ongeza mauzo)\b/i.test(q);
+  if (sellerIntent) return say(
+    'Ushauri wa kuongeza mauzo kwenye SokoAds:\n1. Tumia picha 3–5 zilizo wazi za bidhaa halisi.\n2. Andika kichwa chenye brand/model, hali na faida kuu; usibuni madai.\n3. Weka bei inayoeleweka na jibu wateja haraka.\n4. Cross-sell: pendekeza nyongeza inayotumika pamoja na bidhaa kuu.\n5. Upsell: onyesha toleo bora tu kama lina thamani ya ziada.\n6. Downsell: toa chaguo nafuu linalofaa bajeti.\n7. Omba review baada ya mauzo halisi; usitengeneze reviews bandia.\nNitumie jina la bidhaa, bei na wateja unaolenga nikusaidie kuandika tangazo.',
+    'SokoAds seller growth tips:\n1. Use 3–5 clear photos of the actual product.\n2. Write a specific title with brand/model, condition and main benefit; never invent claims.\n3. Set a clear price and answer customers promptly.\n4. Cross-sell a genuinely complementary accessory.\n5. Upsell only when the premium option adds relevant value.\n6. Downsell to a suitable lower-priced option when budget is tight.\n7. Request reviews after real purchases; never fabricate them.\nShare your product, price and target customer so I can help write the listing.'
+  );
 
-  const results = ads.filter(a => {
-    const hay = [a.name, a.category, a.desc]
-      .map(v => String(v || '').toLowerCase())
-      .join(' ');
-
-    const matchesWord = words.length === 0 || words.some(w => hay.includes(w));
-    const matchesBudget = budget == null ||
-      (Number(a.price) > 0 && Number(a.price) <= budget);
-
-    return matchesWord && matchesBudget;
-  }).slice(0, 5);
-
-  if (results.length) {
-    return (english ? 'I found these products on SokoAds:\n' : 'Nimepata hizi bidhaa kwenye SokoAds:\n') +
-      results.map((a, i) =>
-        `${i + 1}. ${a.name} — TSh ${Number(a.price || 0).toLocaleString('en-TZ')}${a.category ? ' (' + a.category + ')' : ''}`
-      ).join('\n') +
-      (english ? '\n\nUse the Marketplace search to view the full listing.' : '\n\nUnaweza kutumia search ya Marketplace kuona tangazo kamili.');
+  if (scored.length) {
+    const top = scored.slice(0,5);
+    const best = top.map((x,i) => String(i+1) + '. ' + x.ad.name + ' — ' + money(x.ad.price) + (x.ad.category ? ' ('+x.ad.category+')' : '')).join('\n');
+    const cheapest = [...scored].sort((a,b)=>Number(a.ad.price)-Number(b.ad.price))[0].ad;
+    const premium = [...scored].sort((a,b)=>Number(b.ad.price)-Number(a.ad.price))[0].ad;
+    const lines = [say('Chaguo zinazolingana kwenye SokoAds:', 'Matching listings on SokoAds:'), best,
+      say('\nChaguo la bajeti:', '\nBudget option:') + ' ' + cheapest.name + ' — ' + money(cheapest.price)];
+    if (premium.id !== cheapest.id) lines.push(say('Chaguo la bei ya juu (linganisha thamani kwanza):', 'Higher-priced option (compare value first):') + ' ' + premium.name + ' — ' + money(premium.price));
+    lines.push(say('\nCross-sell: hakuna nyongeza inayolingana iliyothibitishwa kwenye catalog. Muulize muuzaji kuhusu accessory inayofaa.', '\nCross-sell: no verified matching add-on appears in the catalog. Ask the seller about a compatible accessory.'));
+    lines.push(say('Thibitisha hali, ubora, gharama ya delivery na masharti kabla ya kulipa.', 'Confirm condition, quality, delivery cost and terms before paying.'));
+    return lines.join('\n');
   }
 
-  // Use word boundaries: "chini" must not accidentally match "hi".
-  if (/\b(habari|hello|hi|mambo|vipi|hey)\b/i.test(q)) {
-    return english ? 'Hello! 👋 I’m SokoAds AI. I can help you find products in the catalog or improve your listing.' : 'Habari! 👋 Mimi ni SokoAds AI. Naweza kukusaidia kutafuta bidhaa kwenye catalog au kuboresha tangazo lako.';
-  }
-
-  if (/\b(password|nenosiri|login|ingia|kuingia|akaunti|account|register|signup|sajili)\b/i.test(q)) {
-    return english ? 'I can guide you. SokoAds currently has a private Owner/Admin page protected by the ADMIN_PASSWORD set on Render; it is not a regular buyer account. If you are trying to access Admin, use the password configured in Render Environment Variables. If it is rejected, the owner should verify ADMIN_PASSWORD in Render and restart the service. Never share your password here.' : 'Naweza kukuelekeza. SokoAds kwa sasa ina ukurasa wa Owner/Admin unaolindwa na ADMIN_PASSWORD ya Render; si akaunti ya kawaida ya mnunuzi. Kama unajaribu kuingia Admin, tumia password uliyoweka kwenye Render Environment Variables. Ikiwa imekataa, mmiliki anahitaji kuhakiki ADMIN_PASSWORD kwenye Render na ku-restart service. Usitume password yako hapa.';
-  }
-
-  if (/\b(bei|malipo|kulipa|pesapal|bidhaa|seller|muuzaji|mnunuzi|mteja|cross.?sell|upsell|downsell)\b/i.test(q)) {
-    return english ? 'I’m here to help with SokoAds. I can find listed products, explain how to advertise, improve product descriptions, and share sales advice. Tell me what product or issue you want help with.' : 'Nipo hapa kukusaidia kwenye SokoAds. Naweza kusaidia kutafuta bidhaa zilizowekwa, kueleza namna ya kutangaza, kuboresha maelezo ya bidhaa, na kutoa ushauri wa mauzo. Niambie bidhaa au tatizo unalotaka kutatua.';
-  }
-
-  if (/\b(tangazo|advert|maelezo|description|andika)\b/i.test(q)) {
-    return english ? 'I can help improve your listing. Enter the product name, price and details in the “Post an Ad” section, then select “Let AI Write Description”.' : 'Ninaweza kukusaidia kuboresha tangazo. Andika jina la bidhaa, bei na maelezo yake kwenye sehemu ya “Weka Tangazo”, kisha bonyeza “AI Andika Maelezo”.';
-  }
-
-  if (budget != null || /\b(natafuta|tafuta|nahitaji|nataka)\b/i.test(q)) {
-    return english ? 'I could not find a matching product in the catalog. Try another product name or category, for example: “Find me a phone under TSh 500,000”.' : 'Sijaona bidhaa inayolingana kwenye catalog kwa masharti hayo. Jaribu jina la bidhaa au category nyingine, kwa mfano: “Natafuta simu chini ya TSh 500,000”.';
-  }
-
-  return english ? 'I’m ready to help with SokoAds. Ask me to find a product or improve a listing, for example: “Find me a phone under TSh 500,000”.' : 'Niko tayari kukusaidia kwenye SokoAds. Unaweza kuniuliza kutafuta bidhaa au kuboresha tangazo, kwa mfano: “Natafuta simu chini ya TSh 500,000”.';
+  if (/\b(habari|hello|hi|mambo|vipi|hey)\b/i.test(q)) return say(
+    'Habari! 👋 Mimi ni SokoAds AI. Naweza kutafuta bidhaa zilizotangazwa au kukusaidia kuboresha mauzo na tangazo lako.',
+    'Hello! 👋 I’m SokoAds AI. I can find listed products or help improve your listing and sales.'
+  );
+  if (/\b(password|nenosiri|login|ingia|kuingia|akaunti|account|register|signup|sajili)\b/i.test(q)) return say(
+    'Ukurasa wa Owner/Admin ni tofauti na akaunti ya mnunuzi na unalindwa na ADMIN_PASSWORD kwenye Render. Usitume password yako hapa.',
+    'The Owner/Admin page is separate from a buyer account and is protected by ADMIN_PASSWORD on Render. Never share your password here.'
+  );
+  if (budget != null || /\b(natafuta|tafuta|nahitaji|nataka|find|looking for)\b/i.test(q)) return say(
+    'Sijaona bidhaa inayolingana kwenye matangazo yaliyopo. Jaribu jina jingine, ongeza bajeti au chagua category. Sitabuni bidhaa ambazo hazipo kwenye catalog.',
+    'I could not find a matching product in current listings. Try another product name, adjust your budget or choose a category. I will not invent catalog items.'
+  );
+  return say(
+    'Nipo hapa kukusaidia. Naweza kutafuta bidhaa zilizopo, kulinganisha bei, kupendekeza chaguo la bajeti, au kukushauri kuhusu cross-selling, upselling na downselling. Unatafuta nini au unauza nini?',
+    'I’m here to help. I can find listed products, compare prices, suggest a budget option, or advise on cross-selling, upselling and downselling. What are you buying or selling?'
+  );
 }
-
 async function openai(prompt) {
   if (!OPENAI_API_KEY) {
     const e = new Error('AI is not configured. Add OPENAI_API_KEY to the server environment.');
