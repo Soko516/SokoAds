@@ -249,6 +249,7 @@ app.get('/havana', (req, res) => res.sendFile(path.join(__dirname, 'havana-ai.ht
 
 // Private admin entry point; admin data APIs remain protected by adminOnly.
 app.get('/owner', (req, res) => { res.set('X-Robots-Tag', 'noindex, nofollow'); res.set('Cache-Control', 'no-store'); res.sendFile(path.join(__dirname, 'owner.html')); });
+app.get('/seller', (req, res) => { res.set('X-Robots-Tag', 'noindex, nofollow'); res.set('Cache-Control', 'no-store'); res.sendFile(path.join(__dirname, 'seller.html')); });
 
 app.post('/api/havana/search', rateLimit({ windowMs: 600000, max: 10 }), async (req, res) => {
   try {
@@ -301,7 +302,7 @@ app.get('/api/ads', asyncRoute(async (req, res) => {
   // Only verified, paid listings are public.
   res.set('Cache-Control', 'no-store');
   const ads = await readAds();
-  res.json(ads.filter(ad => ad.status === 'Paid' && (!ad.paidUntil || new Date(ad.paidUntil).getTime() > Date.now())).map(({ paymentStatus: _, ...ad }) => ad));
+  res.json(ads.filter(ad => ad.status === 'Paid' && (!ad.paidUntil || new Date(ad.paidUntil).getTime() > Date.now())).map(({ paymentStatus: _, sellerTokenHash: __, ...ad }) => ad));
 }));
 
 
@@ -346,6 +347,8 @@ app.post('/api/upload-video', rateLimit({ windowMs: 600000, max: 8 }), async (re
 
 app.post('/api/ads', rateLimit({ windowMs: 600000, max: 10 }), asyncRoute(async (req, res) => {
   const body = req.body || {};
+  const sellerToken = crypto.randomBytes(32).toString('hex');
+  const sellerTokenHash = crypto.createHash('sha256').update(sellerToken).digest('hex');
   const ad = {
     id: `ad-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
     name: text(body.name),
@@ -355,6 +358,9 @@ app.post('/api/ads', rateLimit({ windowMs: 600000, max: 10 }), asyncRoute(async 
     desc: text(body.desc, ''),
     image: text(body.image, ''),
     video: text(body.video, ''),
+    sellerTokenHash,
+    views: 0,
+    clicks: 0,
     featured: false,
     status: 'Pending',
     createdAt: new Date().toISOString()
@@ -369,7 +375,27 @@ app.post('/api/ads', rateLimit({ windowMs: 600000, max: 10 }), asyncRoute(async 
   const ads = await readAds();
   ads.unshift(ad);
   await writeAds(ads);
-  return res.status(201).json(ad);
+  return res.status(201).json({ ...ad, sellerToken });
+}));
+
+app.get('/api/seller/ads', rateLimit({ windowMs: 60000, max: 20 }), asyncRoute(async (req, res) => {
+  const supplied = String(req.get('x-seller-token') || '');
+  if (!/^[a-f0-9]{64}$/i.test(supplied)) return res.status(401).json({ error: 'Seller access token is missing or invalid.' });
+  const tokenHash = crypto.createHash('sha256').update(supplied).digest('hex');
+  const ads = await readAds();
+  const owned = ads.filter(ad => ad.sellerTokenHash && crypto.timingSafeEqual(Buffer.from(ad.sellerTokenHash, 'hex'), Buffer.from(tokenHash, 'hex')));
+  res.set('Cache-Control', 'no-store');
+  res.json({ ok: true, ads: owned.map(({ paymentStatus, sellerTokenHash, ...ad }) => ad), totals: { listings: owned.length, views: owned.reduce((sum, ad) => sum + Number(ad.views || 0), 0), clicks: owned.reduce((sum, ad) => sum + Number(ad.clicks || 0), 0), paid: owned.filter(ad => ad.status === 'Paid').length, pending: owned.filter(ad => ad.status === 'Pending').length }});
+}));
+
+app.post('/api/ads/:id/engagement', rateLimit({ windowMs: 60000, max: 60 }), asyncRoute(async (req, res) => {
+  const event = String(req.body?.event || '');
+  if (!['view', 'click'].includes(event)) return res.status(400).json({ error: 'Unsupported engagement event.' });
+  const ads = await readAds();
+  const ad = ads.find(item => item.id === req.params.id && item.status === 'Paid' && (!item.paidUntil || new Date(item.paidUntil).getTime() > Date.now()));
+  if (!ad) return res.status(404).json({ error: 'Listing not found.' });
+  const field = event === 'view' ? 'views' : 'clicks'; ad[field] = Math.max(0, Number(ad[field] || 0)) + 1;
+  await writeAds(ads); res.json({ ok: true });
 }));
 
 app.get('/api/admin/ads', rateLimit({ windowMs: 60000, max: 30 }), adminOnly, asyncRoute(async (req, res) => res.json(await readAds())));
