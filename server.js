@@ -429,6 +429,31 @@ app.post('/api/ads/:id/engagement', rateLimit({ windowMs: 60000, max: 60 }), asy
 
 app.get('/api/admin/ads', rateLimit({ windowMs: 60000, max: 30 }), adminOnly, asyncRoute(async (req, res) => res.json(await readAds())));
 
+app.post('/api/admin/ads', rateLimit({ windowMs: 60000, max: 20 }), adminOnly, asyncRoute(async (req, res) => {
+  const body = req.body || {};
+  const ad = {
+    id: `owner-${Date.now()}-${crypto.randomBytes(4).toString('hex')}`,
+    name: text(body.name), price: Number(body.price), category: text(body.category, 'General'),
+    phone: text(body.phone), desc: text(body.desc, ''), image: text(body.image, ''), video: text(body.video, ''),
+    views: 0, clicks: 0, featured: false, status: 'Paid', packageType: 'Owner Free',
+    packageAmount: 0, packageDurationDays: 30, paidAt: new Date().toISOString(),
+    paidUntil: new Date(Date.now() + 30 * 86400000).toISOString(), createdAt: new Date().toISOString(),
+    ownerCreated: true
+  };
+  const digits = ad.phone.replace(/\\D/g, '');
+  if (!ad.name || ad.name.length > 120 || !/^\\+?[0-9()\\s-]{8,20}$/.test(ad.phone) || digits.length < 8 || digits.length > 15 || !Number.isFinite(ad.price) || ad.price <= 0 || ad.price > 1000000000000) {
+    return res.status(400).json({ error: 'Weka jina, bei na namba ya simu sahihi.' });
+  }
+  if (ad.desc.length > 2000 || ad.category.length > 60 || !safeMediaUrl(ad.image) || !safeMediaUrl(ad.video)) {
+    return res.status(400).json({ error: 'Maelezo ni marefu sana au media URL si salama.' });
+  }
+  ad.moderation = moderateListing(ad);
+  ad.moderationStatus = ad.moderation.status;
+  ad.moderationReason = ad.moderation.reasons.join('; ');
+  const ads = await readAds(); ads.unshift(ad); await writeAds(ads);
+  res.status(201).json({ ok: true, id: ad.id, status: ad.status, moderationStatus: ad.moderationStatus, message: ad.moderationStatus === 'approved' ? 'Published free for 30 days.' : 'Saved free; pending owner review.' });
+}));
+
 app.post('/api/admin/ads/:id/moderation', rateLimit({ windowMs: 60000, max: 20 }), adminOnly, asyncRoute(async (req, res) => {
   const decision = String(req.body?.decision || '').toLowerCase();
   if (!['approve', 'reject'].includes(decision)) return res.status(400).json({ error: 'Decision must be approve or reject.' });
