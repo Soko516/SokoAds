@@ -188,7 +188,13 @@ async function storeMedia(buffer, filename, resourceType, mimeType) {
 }
 
 function safeMediaUrl(value) {
-  return !value || value.startsWith('/uploads/') || /^https:\/\/res\.cloudinary\.com\/[a-zA-Z0-9_-]+\//.test(value);
+  if (!value || value.startsWith('/uploads/') || /^https:\/\/res\.cloudinary\.com\/[a-zA-Z0-9_-]+\//.test(value)) return true;
+  try {
+    const url = new URL(value);
+    const host = url.hostname.toLowerCase();
+    const privateHost = host === 'localhost' || host === '::1' || host === '0.0.0.0' || /^(127|10|192\.168)\./.test(host) || /^169\.254\./.test(host) || /^172\.(1[6-9]|2[0-9]|3[0-1])\./.test(host);
+    return url.protocol === 'https:' && !url.username && !url.password && !privateHost;
+  } catch { return false; }
 }
 
 async function pesapalRequest(endpoint, options = {}) {
