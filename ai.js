@@ -93,7 +93,8 @@ async function openai(prompt) {
 }
 
 async function chat(message, ads=[]) {
-  const catalog = ads.slice(0,40).map(a => ({
+  const activeAds = ads.filter(a => a && a.status === 'Paid' && (!a.paidUntil || new Date(a.paidUntil).getTime() > Date.now()));
+  const catalog = activeAds.slice(0,80).map(a => ({
     name:a.name, price:a.price, category:a.category, desc:a.desc, featured:!!a.featured
   }));
 
@@ -120,7 +121,7 @@ async function chat(message, ads=[]) {
     return await openai(prompt);
   } catch (error) {
     console.error('SokoAds AI online provider unavailable:', error.message);
-    return localChat(message, ads);
+    return localChat(message, activeAds);
   }
 }
 
