@@ -9,7 +9,7 @@ function localChat(message, ads=[]) {
   const q = clean(message).toLowerCase();
 
   // Tanzanian-friendly budget parsing: 500000, 500,000 or 500.000
-  const budgetMatch = q.match(/(?:chini ya|under|less than|hadi|kwa)s*(?:tsh|tzs)?s*([\d,\.]+)/i);
+  const budgetMatch = q.match(/(?:chini ya|under|less than|hadi|kwa)\\s*(?:tsh|tzs)?\\s*([\\d,\\.]+)/i);
   const budget = budgetMatch ? Number(budgetMatch[1].replace(/[,\.]/g, '')) : null;
 
   // Ignore common search words so the catalog match is based on the actual product/category.
