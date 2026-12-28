@@ -5,7 +5,8 @@ function clean(value, fallback='') {
   return typeof value === 'string' && value.trim() ? value.trim() : fallback;
 }
 
-function localChat(message, ads=[]) {
+function localChat(message, ads=[], language='sw') {
+  const english = language === 'en';
   const q = clean(message).toLowerCase();
 
   // Tanzanian-friendly budget parsing: 500000, 500,000 or 500.000
@@ -35,35 +36,35 @@ function localChat(message, ads=[]) {
   }).slice(0, 5);
 
   if (results.length) {
-    return 'Nimepata hizi bidhaa kwenye SokoAds:\n' +
+    return (english ? 'I found these products on SokoAds:\n' : 'Nimepata hizi bidhaa kwenye SokoAds:\n') +
       results.map((a, i) =>
         `${i + 1}. ${a.name} — TSh ${Number(a.price || 0).toLocaleString('en-TZ')}${a.category ? ' (' + a.category + ')' : ''}`
       ).join('\n') +
-      '\n\nUnaweza kutumia search ya Marketplace kuona tangazo kamili.';
+      (english ? '\n\nUse the Marketplace search to view the full listing.' : '\n\nUnaweza kutumia search ya Marketplace kuona tangazo kamili.');
   }
 
   // Use word boundaries: "chini" must not accidentally match "hi".
   if (/\b(habari|hello|hi|mambo|vipi|hey)\b/i.test(q)) {
-    return 'Habari! 👋 Mimi ni SokoAds AI. Naweza kukusaidia kutafuta bidhaa kwenye catalog au kuboresha tangazo lako.';
+    return english ? 'Hello! 👋 I’m SokoAds AI. I can help you find products in the catalog or improve your listing.' : 'Habari! 👋 Mimi ni SokoAds AI. Naweza kukusaidia kutafuta bidhaa kwenye catalog au kuboresha tangazo lako.';
   }
 
   if (/\b(password|nenosiri|login|ingia|kuingia|akaunti|account|register|signup|sajili)\b/i.test(q)) {
-    return 'Naweza kukuelekeza. SokoAds kwa sasa ina ukurasa wa Owner/Admin unaolindwa na ADMIN_PASSWORD ya Render; si akaunti ya kawaida ya mnunuzi. Kama unajaribu kuingia Admin, tumia password uliyoweka kwenye Render Environment Variables. Ikiwa imekataa, mmiliki anahitaji kuhakiki ADMIN_PASSWORD kwenye Render na ku-restart service. Usitume password yako hapa.';
+    return english ? 'I can guide you. SokoAds currently has a private Owner/Admin page protected by the ADMIN_PASSWORD set on Render; it is not a regular buyer account. If you are trying to access Admin, use the password configured in Render Environment Variables. If it is rejected, the owner should verify ADMIN_PASSWORD in Render and restart the service. Never share your password here.' : 'Naweza kukuelekeza. SokoAds kwa sasa ina ukurasa wa Owner/Admin unaolindwa na ADMIN_PASSWORD ya Render; si akaunti ya kawaida ya mnunuzi. Kama unajaribu kuingia Admin, tumia password uliyoweka kwenye Render Environment Variables. Ikiwa imekataa, mmiliki anahitaji kuhakiki ADMIN_PASSWORD kwenye Render na ku-restart service. Usitume password yako hapa.';
   }
 
   if (/\b(bei|malipo|kulipa|pesapal|bidhaa|seller|muuzaji|mnunuzi|mteja|cross.?sell|upsell|downsell)\b/i.test(q)) {
-    return 'Nipo hapa kukusaidia kwenye SokoAds. Naweza kusaidia kutafuta bidhaa zilizowekwa, kueleza namna ya kutangaza, kuboresha maelezo ya bidhaa, na kutoa ushauri wa mauzo. Niambie bidhaa au tatizo unalotaka kutatua.';
+    return english ? 'I’m here to help with SokoAds. I can find listed products, explain how to advertise, improve product descriptions, and share sales advice. Tell me what product or issue you want help with.' : 'Nipo hapa kukusaidia kwenye SokoAds. Naweza kusaidia kutafuta bidhaa zilizowekwa, kueleza namna ya kutangaza, kuboresha maelezo ya bidhaa, na kutoa ushauri wa mauzo. Niambie bidhaa au tatizo unalotaka kutatua.';
   }
 
   if (/\b(tangazo|advert|maelezo|description|andika)\b/i.test(q)) {
-    return 'Ninaweza kukusaidia kuboresha tangazo. Andika jina la bidhaa, bei na maelezo yake kwenye sehemu ya “Weka Tangazo”, kisha bonyeza “AI Andika Maelezo”.';
+    return english ? 'I can help improve your listing. Enter the product name, price and details in the “Post an Ad” section, then select “Let AI Write Description”.' : 'Ninaweza kukusaidia kuboresha tangazo. Andika jina la bidhaa, bei na maelezo yake kwenye sehemu ya “Weka Tangazo”, kisha bonyeza “AI Andika Maelezo”.';
   }
 
   if (budget != null || /\b(natafuta|tafuta|nahitaji|nataka)\b/i.test(q)) {
-    return 'Sijaona bidhaa inayolingana kwenye catalog kwa masharti hayo. Jaribu jina la bidhaa au category nyingine, kwa mfano: “Natafuta simu chini ya TSh 500,000”.';
+    return english ? 'I could not find a matching product in the catalog. Try another product name or category, for example: “Find me a phone under TSh 500,000”.' : 'Sijaona bidhaa inayolingana kwenye catalog kwa masharti hayo. Jaribu jina la bidhaa au category nyingine, kwa mfano: “Natafuta simu chini ya TSh 500,000”.';
   }
 
-  return 'Niko tayari kukusaidia kwenye SokoAds. Unaweza kuniuliza kutafuta bidhaa au kuboresha tangazo, kwa mfano: “Natafuta simu chini ya TSh 500,000”.';
+  return english ? 'I’m ready to help with SokoAds. Ask me to find a product or improve a listing, for example: “Find me a phone under TSh 500,000”.' : 'Niko tayari kukusaidia kwenye SokoAds. Unaweza kuniuliza kutafuta bidhaa au kuboresha tangazo, kwa mfano: “Natafuta simu chini ya TSh 500,000”.';
 }
 
 async function openai(prompt) {
@@ -101,7 +102,7 @@ async function openai(prompt) {
   return text.trim();
 }
 
-async function chat(message, ads=[]) {
+async function chat(message, ads=[], language='sw') {
   const activeAds = ads.filter(a => a && a.status === 'Paid' && (!a.paidUntil || new Date(a.paidUntil).getTime() > Date.now()));
   const catalog = activeAds.slice(0,80).map(a => ({
     name:a.name, price:a.price, category:a.category, desc:a.desc, featured:!!a.featured
@@ -119,7 +120,7 @@ async function chat(message, ads=[]) {
     'Use the actual SokoAds catalog to recommend products. When recommending a cross-sell, upsell or down-sell, identify the strategy and explain why it fits. Only name products that exist in the catalog; never invent a listing, price, seller, phone number, payment status, stock or availability. Do not claim a seller offers a bundle or discount unless the listing says so.',
     'Ask at most one short clarifying question when budget, use case or product details are essential. Otherwise make a useful recommendation immediately. Do not pressure, deceive, create fake urgency, or hide cheaper suitable choices.',
     'If the catalog lacks a suitable item or complementary product, say so clearly and offer practical seller-side advice without pretending it is listed.',
-    'Keep answers concise, friendly, persuasive, practical, and in Swahili unless the user asks for English. Use clear labels such as Best match, Cross-sell, Upgrade, Budget option, and Seller tip when useful.',
+    language === 'en' ? 'Keep answers concise, friendly, persuasive and practical. Reply only in English. Use clear labels such as Best match, Cross-sell, Upgrade, Budget option, and Seller tip when useful.' : 'Keep answers concise, friendly, persuasive and practical. Reply in Kiswahili. Use clear labels such as Chaguo bora, Cross-sell, Upgrade, Bajeti, and Ushauri kwa muuzaji when useful.',
     'Current SokoAds catalog JSON:',
     JSON.stringify(catalog),
     'User message:',
@@ -130,7 +131,7 @@ async function chat(message, ads=[]) {
     return await openai(prompt);
   } catch (error) {
     console.error('SokoAds AI online provider unavailable:', error.message);
-    return localChat(message, activeAds);
+    return localChat(message, activeAds, language);
   }
 }
 
