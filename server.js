@@ -8,7 +8,8 @@ const havana = require('./havana-ai');
 
 const app = express();
 const PORT = Number(process.env.PORT) || 3000;
-const DATA_DIR = path.join(__dirname, 'data');
+const DATA_DIR = process.env.DATA_DIR || path.join(__dirname, 'data');
+const UPLOAD_DIR = process.env.UPLOAD_DIR || path.join(__dirname, 'uploads');
 const ADS_FILE = path.join(DATA_DIR, 'ads.json');
 const ADMIN_PASSWORD = String(process.env.ADMIN_PASSWORD || '');
 const PESAPAL_ENV = String(process.env.PESAPAL_ENV || 'SANDBOX').toUpperCase();
@@ -120,7 +121,7 @@ async function verifyAndSave(trackingId, reference) {
 
 app.disable('x-powered-by');
 app.use(express.json({ limit: '6mb' }));
-app.use('/uploads', express.static(path.join(__dirname, 'uploads')));
+app.use('/uploads', express.static(UPLOAD_DIR));
 
 app.get('/havana', (req, res) => res.sendFile(path.join(__dirname, 'havana-ai.html')));
 
@@ -184,7 +185,7 @@ app.post('/api/upload-image', (req, res) => {
     const ext = match[1].toLowerCase() === 'jpg' ? 'jpg' : match[1].toLowerCase();
     const buffer = Buffer.from(match[2], 'base64');
     if (buffer.length > 2 * 1024 * 1024) return res.status(413).json({ error: 'Picha ni kubwa sana. Tumia picha chini ya 2MB.' });
-    const uploadDir = path.join(__dirname, 'uploads');
+    const uploadDir = UPLOAD_DIR;
     if (!fs.existsSync(uploadDir)) fs.mkdirSync(uploadDir, { recursive: true });
     const filename = `product-${Date.now()}-${Math.random().toString(36).slice(2,8)}.${ext}`;
     fs.writeFileSync(path.join(uploadDir, filename), buffer);
@@ -236,7 +237,8 @@ app.get('/api/admin/stats', adminOnly, (req, res) => {
       revenue: revenue(paid),
       paidAds: paid.length,
       featuredPaid: paid.filter((ad) => String(ad.packageType).toLowerCase() === 'featured').length,
-      basicPaid: paid.filter((ad) => String(ad.packageType).toLowerCase() !== 'featured').length,
+      businessPaid: paid.filter((ad) => String(ad.packageType).toLowerCase() === 'business').length,
+      basicPaid: paid.filter((ad) => String(ad.packageType).toLowerCase() === 'basic' || !ad.packageType).length,
       totalAds: ads.length,
       pendingAds: ads.filter((ad) => ad.status !== 'Paid').length
     },
