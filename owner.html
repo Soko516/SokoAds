@@ -18,7 +18,7 @@
 <input name="phone" placeholder="Contact phone" required>
 <label style="display:grid;gap:6px;min-width:220px;flex:1">Upload product photo <input id="ownerImageFile" type="file" accept="image/jpeg,image/png,image/webp"></label>
 <label style="display:grid;gap:6px;min-width:220px;flex:1">Upload product video <input id="ownerVideoFile" type="file" accept="video/mp4,video/webm"></label>
-<input name="image" placeholder="Image URL (optional)">
+<input name="image" id="ownerImageUrl" placeholder="Paste image HTTPS link or upload above (optional)"><div style="flex-basis:100%;display:grid;gap:8px;background:#f8fafc;border:1px solid #e6eaf0;border-radius:10px;padding:12px"><b>Image link preview</b><img id="ownerImagePreview" alt="Image preview" style="display:none;max-width:220px;max-height:160px;object-fit:contain;border-radius:8px"><div class="row"><input id="ownerImageShareLink" readonly placeholder="Uploaded image link will appear here"><button type="button" class="alt" id="copyOwnerImageLink">Copy image link</button></div><small class="muted">Upload picha au bandika HTTPS image link. Nakili link na uitumie tena kwenye matangazo.</small></div>
 <input name="video" placeholder="Video URL (optional)">
 <input name="desc" placeholder="Description (optional)" maxlength="2000">
 <button type="submit">Publish free advertisement</button>
@@ -46,8 +46,12 @@ async function uploadOwnerFile(file, kind){
  if(file.size>max)throw new Error(kind==='image'?'Picha iwe chini ya 5MB.':'Video iwe chini ya 10MB.');
  const dataUrl=await new Promise((resolve,reject)=>{const reader=new FileReader();reader.onload=()=>resolve(reader.result);reader.onerror=()=>reject(new Error('Imeshindikana kusoma faili.'));reader.readAsDataURL(file)});
  const result=await api('/api/admin/upload-'+kind,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({dataUrl})});
+ if(kind==='image'){const field=document.getElementById('ownerImageUrl');if(field)field.value=result.url;showOwnerImageLink(result.url);}
  return result.url;
 }
+function showOwnerImageLink(url){const link=document.getElementById('ownerImageShareLink'),preview=document.getElementById('ownerImagePreview');if(link)link.value=url||'';if(preview){preview.style.display=url?'block':'none';preview.src=url||'';}}
+document.getElementById('ownerImageUrl').addEventListener('input',e=>showOwnerImageLink(e.target.value.trim()));
+document.getElementById('copyOwnerImageLink').addEventListener('click',async()=>{const value=document.getElementById('ownerImageShareLink').value;if(!value)return alert('Upload picha au weka image link kwanza.');try{await navigator.clipboard.writeText(value);alert('Image link copied.');}catch{window.prompt('Copy image link:',value);}});
 document.getElementById('ownerAdForm').addEventListener('submit',async e=>{
  e.preventDefault();const form=e.currentTarget,data=Object.fromEntries(new FormData(form).entries());
  const msg=document.getElementById('ownerAdMessage');msg.textContent='Uploading media and publishing...';
