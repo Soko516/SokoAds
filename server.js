@@ -113,7 +113,7 @@ async function verifyAndSave(trackingId, reference) {
   if (index >= 0) {
     const paidAt = status === 'Paid' ? (ads[index].paidAt || new Date().toISOString()) : ads[index].paidAt;
     const paidUntil = status === 'Paid' ? new Date(new Date(paidAt).getTime() + Math.max(1, Number(ads[index].packageDurationDays || 1)) * 86400000).toISOString() : ads[index].paidUntil;
-    ads[index] = { ...ads[index], status, orderTrackingId: trackingId, paymentStatus: result, paidAt, paidUntil, featured: status === 'Paid' && ['Featured', 'Business'].includes(ads[index].packageType) };
+    ads[index] = { ...ads[index], status, orderTrackingId: trackingId, paymentStatus: result, paidAt, paidUntil, featured: status === 'Paid' && ['Featured', 'Business', 'Video Boost'].includes(ads[index].packageType) };
     writeAds(ads);
   }
   return { status, ...result };
@@ -257,6 +257,8 @@ app.get('/api/admin/stats', adminOnly, (req, res) => {
       paidAds: paid.length,
       featuredPaid: paid.filter((ad) => String(ad.packageType).toLowerCase() === 'featured').length,
       businessPaid: paid.filter((ad) => String(ad.packageType).toLowerCase() === 'business').length,
+      videoBoostPaid: paid.filter((ad) => String(ad.packageType).toLowerCase() === 'video boost').length,
+      videoListings: ads.filter((ad) => Boolean(ad.video)).length,
       basicPaid: paid.filter((ad) => String(ad.packageType).toLowerCase() === 'basic' || !ad.packageType).length,
       totalAds: ads.length,
       pendingAds: ads.filter((ad) => ad.status !== 'Paid').length
@@ -304,10 +306,11 @@ app.post('/api/pesapal/pay', async (req, res) => {
   try {
     const reference = `SOKO-${Date.now()}-${ad.id.slice(-8)}`;
     const requestedPackage = text(body.packageType, 'Basic').toLowerCase();
-    const packageConfig = { basic: { name: 'Basic', amount: 2000, durationDays: 1 }, featured: { name: 'Featured', amount: 5000, durationDays: 1 }, business: { name: 'Business', amount: 25000, durationDays: 30 } };
+    const packageConfig = { basic: { name: 'Basic', amount: 2000, durationDays: 1 }, featured: { name: 'Featured', amount: 5000, durationDays: 1 }, business: { name: 'Business', amount: 25000, durationDays: 30 }, video_boost: { name: 'Video Boost', amount: 10000, durationDays: 7 } };
     const selectedPackage = packageConfig[requestedPackage] || packageConfig.basic;
     const packageType = selectedPackage.name;
     const amount = selectedPackage.amount;
+    if (packageType === 'Video Boost' && !ad.video) return res.status(400).json({ error: 'Video Boost requires a product video. Upload an MP4 or WebM video first.' });
     const payload = {
       id: reference,
       currency: 'TZS',
