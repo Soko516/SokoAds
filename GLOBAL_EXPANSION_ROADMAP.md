@@ -14,7 +14,7 @@ Build SokoAds into a trusted, AI-assisted marketplace and advertising platform f
 
 ### Phase 0 — Stabilise the live product
 - Confirm AI provider availability and billing; current production logs report that the OpenAI API account has no remaining credits.
-- Replace the limited rule-based AI fallback with a clearly labelled degraded mode until provider access is restored.
+- Improve the limited rule-based AI fallback while provider access is unavailable; keep it clearly understood as a fallback, not the full generative sales agent.
 - Add automated checks for AI responses, ad submission, image upload, payment callbacks and owner-only routes.
 - Review rate limits, validation, upload handling, authentication and secret handling.
 - Verify the production service and payment configuration before marketing.
