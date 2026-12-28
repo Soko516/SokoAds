@@ -277,7 +277,7 @@ app.post('/api/ai/chat', rateLimit({ windowMs: 600000, max: 20 }), async (req, r
     const message = text(req.body?.message);
     if (!message) return res.status(400).json({ error: 'Message is required.' });
     const language = req.body?.language === 'en' ? 'en' : 'sw';
-    const answer = await ai.chat(message, readAds(), language);
+    const answer = await ai.chat(message, await readAds(), language);
     res.json({ ok:true, answer });
   } catch (error) {
     res.status(error.status || 500).json({ ok:false, error:error.message });
