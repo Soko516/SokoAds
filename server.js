@@ -537,7 +537,7 @@ app.post('/api/admin/upload-image', rateLimit({ windowMs: 600000, max: 20 }), ad
   const filename=`owner-product-${Date.now()}-${crypto.randomBytes(4).toString('hex')}.${ext}`;
   const stored=await storeMedia(buffer,filename,'image',ext==='jpg'?'image/jpeg':`image/${ext}`);
   return res.status(201).json({ok:true,url:stored.url,storage:stored.storage});
- } catch(error){console.error('Owner image upload failed:',error.message);return res.status(502).json({error:'Imeshindikana kuhifadhi picha. Hakikisha Cloudinary imewekwa Render.'});}
+ } catch(error){console.error('Owner image upload failed. Check Cloudinary configuration; credential details are intentionally redacted.');return res.status(502).json({error:'Imeshindikana kuhifadhi picha. Hakikisha Cloudinary imewekwa Render.'});}
 });
 app.post('/api/admin/upload-video', rateLimit({ windowMs: 600000, max: 8 }), adminOnly, async (req, res) => {
  try {
